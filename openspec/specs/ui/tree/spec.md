@@ -535,7 +535,7 @@ The system SHALL provide a filesystem-only file tree as a left sidebar. Toggling
 
 ### Requirement: Git changes view lists porcelain paths only
 
-`<leader>eg` SHALL open the tree on git changes and use that tree as the file panel. The listing SHALL be built from `git status` paths, not a filesystem scan. Directories with a single child directory SHALL collapse the same way as the filesystem tree. The first changed file SHALL open in BsiDiffViewPanel as a side-by-side diff in the current tab, without an extra key. The worktree text SHALL be the left pane and HEAD the right pane, opened on the first change. The panes SHALL stay aligned by the corresponding diff lines. `]c` and `[c` SHALL move between changes in that file. `>` and `<` SHALL resize the diff panes while this view is open. Focus SHALL stay in the tree. `j` and `k` SHALL move to the next or previous changed file and show that file in the same BsiDiffViewPanel windows. `i` in the git tree or in the diff SHALL close that diff, return the tree to the filesystem listing, reveal that file, and show it as the chosen buffer. `q` SHALL close that diff, return the tree to the filesystem listing, and show the buffer that was open before the diff. Pressing `<leader>eg` again SHALL close the tree and those BsiDiffViewPanel windows and SHALL leave the tab open. `<leader>ee` while this view is open SHALL close the panel and the git tree and SHALL show the buffer that was open before the diff. The filesystem toggle SHALL keep listing the filesystem. `D` on a filesystem file SHALL still open that path with Diffview. The legacy git-mode mapping SHALL open or focus the filesystem tree.
+`<leader>eg` SHALL open the tree on git changes and use that tree as the file panel. The listing SHALL be built from `git status` paths, not a filesystem scan. Directories with a single child directory SHALL collapse the same way as the filesystem tree. The first changed file SHALL open in BsiDiffViewPanel as a side-by-side diff in the current tab, without an extra key. The worktree text SHALL be the left pane and HEAD the right pane, opened on the first change. The panes SHALL stay aligned by the corresponding diff lines. `]c` and `[c` SHALL move between changes in that file. `>` and `<` SHALL resize the diff panes while this view is open. Focus SHALL stay in the tree. `j` and `k` SHALL move to the next or previous changed file and show that file in the same BsiDiffViewPanel windows. `i` in the git tree or in the diff SHALL close that diff, return the tree to the filesystem listing, reveal that file, and show it as the chosen buffer. `i` in a diff pane SHALL open that buffer in a normal editor window to the right of the tree, at the same cursor column and screen row. That window SHALL use normal editor options and SHALL NOT keep the tree winbar, tree cursor highlight, hidden line numbers, or the tree width. Tree window options SHALL stay on the tree window. A HEAD pane SHALL map the line onto the worktree file. `d` in the git tree or in either diff pane SHALL discard that file's changes. A tracked file SHALL return to HEAD in the index and the worktree. An untracked file SHALL be deleted. The listing SHALL refresh. When another change remains, the diff SHALL show one. When none remain, the diff SHALL close. After the git view closes, `d` SHALL delete again. `q` SHALL close that diff, return the tree to the filesystem listing, and show the buffer that was open before the diff. Pressing `<leader>eg` again SHALL close the tree and those BsiDiffViewPanel windows and SHALL leave the tab open. `<leader>ee` while this view is open SHALL close the panel and the git tree and SHALL show the buffer that was open before the diff. The filesystem toggle SHALL keep listing the filesystem. `D` on a filesystem file SHALL still open that path with Diffview. The legacy git-mode mapping SHALL open or focus the filesystem tree.
 
 #### Scenario: Open git changes
 
@@ -546,8 +546,24 @@ The system SHALL provide a filesystem-only file tree as a left sidebar. Toggling
 - **AND** `j` and `k` move between changed files and update that diff in the same windows
 - **AND** `]c` and `[c` move between changes, and `>` and `<` resize the diff panes
 - **AND** `i` closes the diff, lists the filesystem in the tree, and shows that file as the chosen buffer
+- **AND** `i` in a diff pane opens the buffer at that cursor position
+- **AND** `d` discards that file's changes and updates the listing
 - **AND** `q` closes the diff, lists the filesystem in the tree, and shows the previous buffer
 - **AND** `<leader>ee` closes the diff and the git tree and shows the previous buffer
+
+#### Scenario: Discard a tracked change
+
+- **WHEN** the diff shows a modified tracked file
+- **AND** the user presses `d` in the diff
+- **THEN** the file matches HEAD in the index and the worktree
+- **AND** the diff closes when no other changes remain
+
+#### Scenario: Discard an untracked file
+
+- **WHEN** the diff shows an untracked file and another change remains
+- **AND** the user presses `d` in the diff
+- **THEN** the untracked file is deleted
+- **AND** the diff shows a remaining change
 
 #### Scenario: Legacy git-mode mapping
 
@@ -586,7 +602,7 @@ When the user enters a real file buffer, open trees SHALL reveal that file if it
 
 ### Requirement: Trees refresh without losing expansion
 
-When buffers are added or deleted, open trees SHALL re-render. A manual refresh SHALL re-scan the filesystem and SHALL preserve which directories were expanded.
+When buffers are added or deleted, open trees SHALL re-render. A manual refresh SHALL re-scan the filesystem and SHALL preserve which directories were expanded. While a tree window is open it SHALL refresh on its own at most once every 5 seconds. That automatic refresh SHALL re-scan, keep expanded directories, and keep the cursor on the same path. It SHALL NOT change the tree width and SHALL NOT move focus. A refresh SHALL keep the current view until numstat and A/M/D have both settled, then update the view once. Only a manual refresh SHALL recompute the width. Manual `R` SHALL still refresh immediately.
 
 #### Scenario: Manual refresh keeps expansion
 
@@ -594,6 +610,15 @@ When buffers are added or deleted, open trees SHALL re-render. A manual refresh 
 - **AND** the user refreshes the tree
 - **THEN** the listing is re-scanned
 - **AND** A and B remain expanded
+
+#### Scenario: Automatic refresh stays on the same row
+
+- **WHEN** a tree window is open and the cursor is on a file
+- **AND** five seconds pass
+- **THEN** the listing is re-scanned
+- **AND** the cursor remains on that file
+- **AND** the tree window width is unchanged
+- **AND** focus stays where it was
 
 ### Requirement: Enter toggles directories
 

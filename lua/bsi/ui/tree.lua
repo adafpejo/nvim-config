@@ -33,6 +33,7 @@ M.config = {
   -- Auto window width (columns) from the longest visible row, clamped here.
   width_min = 30,
   width_max = 100,
+  refresh_ms = 5000,
 }
 
 ---@param lines string[]
@@ -79,6 +80,10 @@ local git_numstat = require("bsi.git.numstat")
 local git_amd = require("bsi.git.amd")
 local git_tree = require("bsi.ui.git_tree")
 local diff_panel = require("bsi.ui.bsi_diff_view_panel")
+
+local function set_win(win, name, value)
+  pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
+end
 
 --- Safely close a window, handling the "cannot close last window" (E444) case.
 local function safe_close_win(winid)
@@ -299,19 +304,37 @@ end
 ---@param winid integer|nil
 function Renderer:render(bufnr, nodes, winid)
   local built = self:build(nodes)
-  vim.bo[bufnr].modifiable = true
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, built.lines)
-  vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
-  for _, hl in ipairs(built.highlights) do
-    vim.api.nvim_buf_add_highlight(bufnr, ns_id, hl.hl, hl.line, hl.col_start, hl.col_end)
+  local cur = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local same = #cur == #built.lines
+  if same then
+    for i, line in ipairs(built.lines) do
+      if cur[i] ~= line then
+        same = false
+        break
+      end
+    end
   end
-  vim.bo[bufnr].modifiable = false
-  vim.bo[bufnr].filetype = "Tree"
+  if not same then
+    local lines = built.lines
+    if #lines == 0 then
+      lines = { "" }
+    end
+    vim.bo[bufnr].modifiable = true
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
+    for _, hl in ipairs(built.highlights) do
+      vim.api.nvim_buf_add_highlight(bufnr, ns_id, hl.hl, hl.line, hl.col_start, hl.col_end)
+    end
+    vim.bo[bufnr].modifiable = false
+  end
+  if vim.bo[bufnr].filetype ~= "Tree" then
+    vim.bo[bufnr].filetype = "Tree"
+  end
 
   if winid and vim.api.nvim_win_is_valid(winid) then
-    vim.api.nvim_set_option_value("number", false, { win = winid })
-    vim.api.nvim_set_option_value("relativenumber", false, { win = winid })
-    pcall(vim.api.nvim_set_option_value, "wrap", false, { win = winid })
+    set_win(winid, "number", false)
+    set_win(winid, "relativenumber", false)
+    set_win(winid, "wrap", false)
   end
   return built
 end
@@ -408,53 +431,69 @@ function Tree:_stamp_numstat(node, map)
   end
 end
 
-function Tree:_fetch_git()
+function Tree:_fetch_git(render_opts, on_done)
   self._git_gen = (self._git_gen or 0) + 1
   local gen = self._git_gen
-  self:_fetch_numstat(gen)
-  self:_fetch_amd(gen)
-end
-
-function Tree:_fetch_numstat(gen)
-  gen = gen or self._git_gen
-  local fetch = self._numstat and self._numstat.fetch_async
-  if not fetch then
-    return
-  end
-  fetch(self.root_path, function(map)
+  local pending = 2
+  local function finish()
+    pending = pending - 1
+    if pending > 0 then
+      return
+    end
     if gen ~= self._git_gen then
       return
     end
-    if type(map) ~= "table" then
+    if on_done then
+      on_done()
       return
     end
-    self:_stamp_numstat(self.state.root, map)
     self._visible_dirty = true
     if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
-      self:render()
+      self:render(render_opts)
     end
+  end
+  self:_fetch_numstat(gen, finish)
+  self:_fetch_amd(gen, finish)
+end
+
+function Tree:_fetch_numstat(gen, on_done)
+  gen = gen or self._git_gen
+  local fetch = self._numstat and self._numstat.fetch_async
+  local function finish(map)
+    if gen == self._git_gen and type(map) == "table" and self.state and self.state.root then
+      self:_stamp_numstat(self.state.root, map)
+    end
+    if on_done then
+      on_done()
+    end
+  end
+  if not fetch then
+    finish(nil)
+    return
+  end
+  fetch(self.root_path, function(map)
+    finish(map)
   end)
 end
 
-function Tree:_fetch_amd(gen)
+function Tree:_fetch_amd(gen, on_done)
   gen = gen or self._git_gen
   local fetch = self._amd and self._amd.fetch_async
+  local function finish(map)
+    if gen == self._git_gen and type(map) == "table" and self.state and self.state.root and self._amd and self._amd.stamp then
+      self._amd_map = map
+      self._amd.stamp(self.state.root, map)
+    end
+    if on_done then
+      on_done()
+    end
+  end
   if not fetch then
+    finish(nil)
     return
   end
   fetch(self.root_path, function(map)
-    if gen ~= self._git_gen then
-      return
-    end
-    if type(map) ~= "table" then
-      return
-    end
-    self._amd_map = map
-    self._amd.stamp(self.state.root, map)
-    self._visible_dirty = true
-    if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
-      self:render()
-    end
+    finish(map)
   end)
 end
 
@@ -554,14 +593,19 @@ function Tree:get_visible_nodes()
   return nodes
 end
 
-function Tree:render()
+function Tree:render(opts)
   if not self.bufnr or not vim.api.nvim_buf_is_valid(self.bufnr) then
     return
   end
+  local skip_width = opts and opts.skip_width or false
+  self._width_gen = (self._width_gen or 0) + 1
+  local gen = self._width_gen
 
   local now = (vim.uv and vim.uv.now and vim.uv.now()) or 0
   if not self._visible_dirty and self._last_render_ms and (now - self._last_render_ms) < 60 then
-    self:_apply_width()
+    if not skip_width then
+      self:_apply_width()
+    end
     return
   end
   self._last_render_ms = now
@@ -569,9 +613,14 @@ function Tree:render()
   self.visible_nodes = self:get_visible_nodes()
   local built = self.renderer:render(self.bufnr, self.visible_nodes, self.winid)
   self._last_lines = built and built.lines or {}
-  self:_apply_width()
+  if not skip_width then
+    self:_apply_width()
+  end
   -- Layout may not have settled until the next tick (split/expand).
   vim.schedule(function()
+    if gen ~= self._width_gen or skip_width then
+      return
+    end
     self:_apply_width()
   end)
 end
@@ -668,11 +717,11 @@ function Tree:open()
   self._width_manual = false
 
   if self.winid and vim.api.nvim_win_is_valid(self.winid) then
-    vim.api.nvim_set_option_value("cursorline", true, { win = self.winid })
-    vim.api.nvim_set_option_value("winhighlight", "CursorLine:BSITreeCursorLine", { win = self.winid })
+    set_win(self.winid, "cursorline", true)
+    set_win(self.winid, "winhighlight", "CursorLine:BSITreeCursorLine")
     -- Forbid replacing the tree buffer in this window (Telescope/edit must use another win)
-    pcall(vim.api.nvim_set_option_value, "winfixbuf", true, { win = self.winid })
-    pcall(vim.api.nvim_set_option_value, "winfixwidth", true, { win = self.winid })
+    set_win(self.winid, "winfixbuf", true)
+    set_win(self.winid, "winfixwidth", true)
   end
 
   self:render()
@@ -691,6 +740,7 @@ function Tree:open()
   vim.api.nvim_create_autocmd("BufDelete", {
     buffer = self.bufnr,
     callback = function()
+      self:_stop_autorefresh()
       M.instances[self.bufnr] = nil
       if M.the_tree and M.the_tree.bufnr == self.bufnr then
         M.the_tree = nil
@@ -779,6 +829,89 @@ function Tree:open()
       pcall(vim.api.nvim_win_set_cursor, self.winid, { #nodes, 0 })
     end
   end, "Go to bottom of tree")
+
+  self:_start_autorefresh()
+end
+
+function Tree:_stop_autorefresh()
+  local timer = self._refresh_timer
+  self._refresh_timer = nil
+  if not timer then
+    return
+  end
+  pcall(function()
+    timer:stop()
+    timer:close()
+  end)
+end
+
+function Tree:_start_autorefresh()
+  self:_stop_autorefresh()
+  local wait = M.config.refresh_ms or 5000
+  if wait < 1 then
+    return
+  end
+  local timer = (vim.uv or vim.loop).new_timer()
+  self._refresh_timer = timer
+  timer:start(wait, wait, vim.schedule_wrap(function()
+    if self._refresh_timer ~= timer then
+      return
+    end
+    self:_autorefresh_tick()
+  end))
+end
+
+function Tree:_autorefresh_tick()
+  if not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
+    self:_stop_autorefresh()
+    return
+  end
+  if not self.bufnr or not vim.api.nvim_buf_is_valid(self.bufnr) then
+    self:_stop_autorefresh()
+    return
+  end
+  if self._refreshing then
+    return
+  end
+  local wait = M.config.refresh_ms or 5000
+  if wait < 1 then
+    return
+  end
+  local now = (vim.uv or vim.loop).now()
+  local last = self._refresh_at or 0
+  if now - last < wait - 250 then
+    return
+  end
+  self:refresh({ auto = true })
+end
+
+function Tree:_cursor_path()
+  if not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
+    return nil
+  end
+  local ok, cursor = pcall(vim.api.nvim_win_get_cursor, self.winid)
+  if not ok or not cursor then
+    return nil
+  end
+  local node = (self.visible_nodes or {})[cursor[1]]
+  if node and node.path and node.path ~= "" then
+    return node.path
+  end
+end
+
+function Tree:_restore_cursor_path(path)
+  if not path or path == "" then
+    return
+  end
+  if not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
+    return
+  end
+  for i, node in ipairs(self.visible_nodes or {}) do
+    if node.path == path then
+      pcall(vim.api.nvim_win_set_cursor, self.winid, { i, 0 })
+      return
+    end
+  end
 end
 
 function Tree:_collect_collapsed()
@@ -798,33 +931,25 @@ function Tree:_collect_collapsed()
 end
 
 function Tree:_load_git_view()
+  local auto = self._auto_refresh and true or false
+  local auto_cursor = self._auto_cursor
+  self._auto_refresh = nil
+  self._auto_cursor = nil
   local was_git = self.git_view and true or false
   self.git_view = true
   self._git_gen = (self._git_gen or 0) + 1
   local gen = self._git_gen
   self._refreshing = true
-  self.state.root = {
-    id = self.root_path,
-    name = vim.fn.fnamemodify(self.root_path, ":t"),
-    path = self.root_path,
-    type = "root",
-    depth = 0,
-    expanded = true,
-    children = {},
-  }
-  self._visible_dirty = true
-  if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
-    self:render()
-  end
-  self:_update_winbar()
+  self._width_gen = (self._width_gen or 0) + 1
+  local render_opts = auto and { skip_width = true } or nil
   diff_panel.remember(self)
   local start = self.root_path
   git_tree.fetch(start, function(git_root, map)
     if gen ~= self._git_gen then
       return
     end
-    self._refreshing = false
     if not git_root or type(map) ~= "table" then
+      self._refreshing = false
       if not was_git then
         self.git_view = false
         self:refresh()
@@ -842,22 +967,44 @@ function Tree:_load_git_view()
     git_tree.apply_collapsed(built, self._git_collapsed)
     self.state.root = built
     self._amd_map = map
-    self._visible_dirty = true
-    self._width_manual = false
-    if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
-      self:render()
+    if self._amd and self._amd.stamp then
+      self._amd.stamp(self.state.root, map)
     end
-    self:_update_winbar()
-    self:_bind_git_keys()
-    self:_select_git_change()
-    self:_fetch_numstat(gen)
+    if not auto then
+      self._width_manual = false
+    end
+    self:_fetch_numstat(gen, function()
+      if gen ~= self._git_gen then
+        return
+      end
+      self._refreshing = false
+      self._visible_dirty = true
+      if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
+        self:render(render_opts)
+      end
+      self:_update_winbar()
+      self:_bind_git_keys()
+      if auto then
+        self:_restore_cursor_path(auto_cursor)
+      else
+        self:_select_git_change()
+      end
+    end)
   end)
 end
 
 --- Re-scan filesystem, preserving expansion state
-function Tree:refresh()
+function Tree:refresh(opts)
+  opts = opts or {}
+  self._refresh_at = (vim.uv or vim.loop).now()
+  if opts.auto then
+    self._auto_cursor = self:_cursor_path()
+  else
+    self._auto_cursor = nil
+  end
   if self.git_view then
     self._git_collapsed = self:_collect_collapsed()
+    self._auto_refresh = opts.auto and true or false
     self:_load_git_view()
     return
   end
@@ -890,7 +1037,7 @@ function Tree:refresh()
   expanded[self.root_path] = true
 
   self._refreshing = true
-  self:_update_winbar()
+  self._width_gen = (self._width_gen or 0) + 1
 
   -- Same bound as first open; expanded dirs are filled by populate_expanded.
   local scan_opts = {
@@ -974,15 +1121,23 @@ function Tree:refresh()
 
   self.state.root = new_root
   self:_annotate()
-  self:_fetch_git()
-  self._width_manual = false
-  self._visible_dirty = true
-  self._refreshing = false
-
-  if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
-    self:render()
-  end
-  self:_update_winbar()
+  local render_opts = opts.auto and { skip_width = true } or nil
+  local cursor = self._auto_cursor
+  self:_fetch_git(render_opts, function()
+    self._refreshing = false
+    if not opts.auto then
+      self._width_manual = false
+    end
+    self._visible_dirty = true
+    if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
+      self:render(render_opts)
+    end
+    self:_update_winbar()
+    if opts.auto then
+      self:_restore_cursor_path(cursor)
+      self._auto_cursor = nil
+    end
+  end)
 end
 
 function Tree:toggle_show_ignored()
@@ -1071,8 +1226,8 @@ function Tree:_edit_in_editor(path)
     vim.cmd("vsplit")
     win = vim.api.nvim_get_current_win()
     -- vsplit copies window-local options; the new editor must be allowed to :edit.
-    pcall(vim.api.nvim_set_option_value, "winfixbuf", false, { win = win })
-    pcall(vim.api.nvim_set_option_value, "winfixwidth", false, { win = win })
+    set_win(win, "winfixbuf", false)
+    set_win(win, "winfixwidth", false)
   else
     vim.api.nvim_set_current_win(win)
   end
@@ -1105,6 +1260,9 @@ function Tree:_bind_git_keys()
   vim.keymap.set("n", "i", function()
     diff_panel.open_in_tree(self)
   end, { buffer = self.bufnr, silent = true, desc = "Tree: Open change in filesystem tree" })
+  vim.keymap.set("n", "d", function()
+    diff_panel.discard(self)
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Discard file changes" })
 end
 
 function Tree:_git_step(direction)
@@ -1153,6 +1311,7 @@ function Tree:_select_git_change()
     end
   end
   if not pick then
+    diff_panel.close(self)
     return
   end
   if self.winid and vim.api.nvim_win_is_valid(self.winid) then
@@ -2125,8 +2284,8 @@ function M.toggle_tree()
     diff_panel.leave(open)
     if vim.api.nvim_win_is_valid(open.winid) then
       pcall(vim.api.nvim_set_current_win, open.winid)
-      pcall(vim.api.nvim_set_option_value, "winfixbuf", false, { win = open.winid })
-      pcall(vim.api.nvim_set_option_value, "winfixwidth", false, { win = open.winid })
+      set_win(open.winid, "winfixbuf", false)
+      set_win(open.winid, "winfixwidth", false)
       safe_close_win(open.winid)
     end
     if M.the_tree == open then
@@ -2194,8 +2353,8 @@ function M.open_git_view()
     diff_panel.close(t)
     if vim.api.nvim_win_is_valid(t.winid) then
       pcall(vim.api.nvim_set_current_win, t.winid)
-      pcall(vim.api.nvim_set_option_value, "winfixbuf", false, { win = t.winid })
-      pcall(vim.api.nvim_set_option_value, "winfixwidth", false, { win = t.winid })
+      set_win(t.winid, "winfixbuf", false)
+      set_win(t.winid, "winfixwidth", false)
     end
     safe_close_win(t.winid)
     if M.the_tree == t then

@@ -209,6 +209,13 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       end
       assert.is_false(saw_panel)
       assert.is_true(saw_keep)
+      local delete_desc
+      for _, map in ipairs(vim.api.nvim_buf_get_keymap(tree.bufnr, "n")) do
+        if map.lhs == "d" then
+          delete_desc = map.desc
+        end
+      end
+      assert.equals("Tree: Delete file or directory", delete_desc)
       local names = {}
       for _, child in ipairs(tree.state.root.children or {}) do
         names[child.name] = true
@@ -382,6 +389,203 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       assert.is_true(file_open("keep.txt", "keep"))
       assert.is_true(tree_on("keep.txt"))
       assert.is_true(tree_mod.get_opened_file():find("keep.txt", 1, true) ~= nil)
+    end)
+
+    local function editor_for(name)
+      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.api.nvim_win_is_valid(win) and win ~= tree.winid then
+          local buf = vim.api.nvim_win_get_buf(win)
+          local bufname = vim.api.nvim_buf_get_name(buf)
+          if vim.bo[buf].buftype == "" and bufname:find(name, 1, true) then
+            return win, buf
+          end
+        end
+      end
+    end
+
+    it("i in the work pane opens the buffer at the same position", function()
+      vim.o.number = true
+      vim.o.relativenumber = true
+      vim.o.wrap = true
+      local rows = {}
+      for i = 1, 20 do
+        rows[i] = "row " .. i .. " xxxx"
+      end
+      write_file(tmp .. "/long.txt", table.concat(rows, "\n") .. "\n")
+      git(tmp, { "add", "long.txt" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "long" })
+      rows[15] = "row 15 edited"
+      write_file(tmp .. "/long.txt", table.concat(rows, "\n") .. "\n")
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/long.txt")
+      assert.is_true(vim.wait(4000, function()
+        return tree._bsi_a and vim.api.nvim_win_is_valid(tree._bsi_a) and vim.wo[tree._bsi_a].diff
+      end))
+      vim.api.nvim_set_current_win(tree._bsi_a)
+      vim.wo[tree._bsi_a].foldenable = false
+      vim.api.nvim_win_set_cursor(tree._bsi_a, { 8, 2 })
+      vim.cmd("normal! zt")
+      vim.cmd("normal! 2\x19")
+      local want_line = vim.api.nvim_win_get_cursor(0)[1]
+      local want_col = vim.api.nvim_win_get_cursor(0)[2]
+      local want_row = vim.fn.winline()
+      vim.cmd("normal i")
+      local win = editor_for("long.txt")
+      assert.is_not_nil(win)
+      local cursor = vim.api.nvim_win_get_cursor(win)
+      local row = vim.api.nvim_win_call(win, function()
+        return vim.fn.winline()
+      end)
+      assert.equals(want_line, cursor[1])
+      assert.equals(want_col, cursor[2])
+      assert.equals(want_row, row)
+      assert.equals(8, cursor[1])
+      assert.equals(2, cursor[2])
+      local editor_col = vim.api.nvim_win_get_position(win)[2]
+      local tree_col = vim.api.nvim_win_get_position(tree.winid)[2]
+      assert.is_true(editor_col > tree_col)
+      assert.not_equals(tree.bufnr, vim.api.nvim_win_get_buf(win))
+      assert.equals("", vim.wo[win].winhighlight)
+      assert.equals("", vim.go.winhighlight)
+      assert.equals("", vim.wo[win].winbar)
+      assert.is_false(vim.wo[win].winfixwidth)
+      assert.is_false(vim.go.winfixwidth)
+      assert.is_false(vim.wo[win].diff)
+      assert.is_true(vim.wo[win].number)
+      assert.is_true(vim.wo[win].relativenumber)
+      assert.is_true(vim.wo[win].wrap)
+      assert.is_true(vim.o.number)
+      assert.is_true(vim.api.nvim_win_get_width(win) > vim.api.nvim_win_get_width(tree.winid))
+    end)
+
+    it("i in the head pane opens the worktree line at the same screen row", function()
+      local head_rows = {}
+      local work_rows = {}
+      for i = 1, 16 do
+        head_rows[i] = "row " .. i .. " xxxx"
+        work_rows[i] = head_rows[i]
+      end
+      table.insert(work_rows, 1, "INSERTED")
+      write_file(tmp .. "/shift.txt", table.concat(head_rows, "\n") .. "\n")
+      git(tmp, { "add", "shift.txt" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "shift" })
+      write_file(tmp .. "/shift.txt", table.concat(work_rows, "\n") .. "\n")
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/shift.txt")
+      assert.is_true(vim.wait(4000, function()
+        return tree._bsi_hunks and tree._bsi_hunks[1] and vim.api.nvim_win_is_valid(tree._bsi_b)
+      end))
+      vim.api.nvim_set_current_win(tree._bsi_b)
+      vim.wo[tree._bsi_b].foldenable = false
+      vim.api.nvim_win_set_cursor(tree._bsi_b, { 8, 4 })
+      vim.cmd("normal! zt")
+      vim.cmd("normal! \x19")
+      local want_row = vim.fn.winline()
+      local want_col = vim.api.nvim_win_get_cursor(0)[2]
+      vim.cmd("normal i")
+      local win, buf = editor_for("shift.txt")
+      assert.is_not_nil(win)
+      local cursor = vim.api.nvim_win_get_cursor(win)
+      local text = vim.api.nvim_buf_get_lines(buf, cursor[1] - 1, cursor[1], false)[1]
+      local row = vim.api.nvim_win_call(win, function()
+        return vim.fn.winline()
+      end)
+      assert.equals(9, cursor[1])
+      assert.equals("row 8 xxxx", text)
+      assert.equals(want_col, cursor[2])
+      assert.equals(want_row, row)
+    end)
+
+    it("d in the work pane discards staged and unstaged changes", function()
+      git(tmp, { "add", "note.txt" })
+      write_file(tmp .. "/note.txt", "newer\n")
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/note.txt")
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "old" and work == "newer" and vim.api.nvim_win_is_valid(tree._bsi_a)
+      end))
+      local discard_desc
+      for _, map in ipairs(vim.api.nvim_buf_get_keymap(tree._bsi_a_buf, "n")) do
+        if map.lhs == "d" then
+          discard_desc = map.desc
+        end
+      end
+      assert.equals("Discard file changes", discard_desc)
+      vim.api.nvim_set_current_win(tree._bsi_a)
+      vim.cmd("normal d")
+      assert.equals("old", vim.fn.readfile(tree.root_path .. "/note.txt")[1])
+      assert.is_true(vim.wait(4000, function()
+        return tree._bsi_a == nil and not tree._refreshing
+      end))
+      local st = vim.system({ "git", "-C", tmp, "status", "--porcelain" }, { text = true }):wait()
+      assert.equals("", (st.stdout or ""):gsub("%s+$", ""))
+      assert.is_true(tree.git_view)
+    end)
+
+    it("d in the git tree discards the file under the cursor", function()
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      tree:refresh()
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "old" and work == "new" and not tree._refreshing
+      end))
+      vim.api.nvim_set_current_win(tree.winid)
+      local row = vim.api.nvim_win_get_cursor(tree.winid)[1]
+      local node = tree.visible_nodes[row]
+      assert.equals("file", node.type)
+      assert.equals(tree.root_path .. "/note.txt", node.path)
+      vim.cmd("normal d")
+      assert.equals(1, vim.fn.filereadable(tree.root_path .. "/note.txt"))
+      assert.equals("old", vim.fn.readfile(tree.root_path .. "/note.txt")[1])
+      assert.is_true(vim.wait(4000, function()
+        return tree._bsi_a == nil and not tree._refreshing
+      end))
+    end)
+
+    it("d deletes an untracked file and shows a remaining change", function()
+      write_file(tmp .. "/extra.txt", "extra\n")
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/extra.txt")
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "" and work == "extra" and vim.api.nvim_win_is_valid(tree._bsi_a)
+      end))
+      vim.api.nvim_set_current_win(tree._bsi_a)
+      vim.cmd("normal d")
+      assert.equals(0, vim.fn.filereadable(tmp .. "/extra.txt"))
+      assert.equals("new", vim.fn.readfile(tmp .. "/note.txt")[1])
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "old" and work == "new" and not tree._refreshing
+      end))
+    end)
+
+    it("d removes a staged new file", function()
+      write_file(tmp .. "/add.txt", "added\n")
+      git(tmp, { "add", "add.txt" })
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/add.txt")
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "" and work == "added" and vim.api.nvim_win_is_valid(tree._bsi_a)
+      end))
+      vim.api.nvim_set_current_win(tree._bsi_a)
+      vim.cmd("normal d")
+      assert.equals(0, vim.fn.filereadable(tmp .. "/add.txt"))
+      assert.equals("new", vim.fn.readfile(tmp .. "/note.txt")[1])
+      local st = vim.system({ "git", "-C", tmp, "status", "--porcelain" }, { text = true }):wait()
+      assert.is_nil((st.stdout or ""):find("add.txt", 1, true))
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "old" and work == "new" and not tree._refreshing
+      end))
     end)
   end)
 end)

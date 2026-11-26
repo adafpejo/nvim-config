@@ -169,13 +169,17 @@ local function valid_win(win)
   return win and vim.api.nvim_win_is_valid(win)
 end
 
+local function set_win(win, name, value)
+  pcall(vim.api.nvim_set_option_value, name, value, { scope = "local", win = win })
+end
+
 local function unlock(win)
   if not valid_win(win) then
     return
   end
-  pcall(vim.api.nvim_set_option_value, "winfixbuf", false, { win = win })
-  pcall(vim.api.nvim_set_option_value, "winfixwidth", false, { win = win })
-  pcall(vim.api.nvim_set_option_value, "winfixheight", false, { win = win })
+  set_win(win, "winfixbuf", false)
+  set_win(win, "winfixwidth", false)
+  set_win(win, "winfixheight", false)
 end
 
 function M.remember(tree)
@@ -388,7 +392,7 @@ function M.nudge(tree, delta, win)
   end
   local other = win == tree._bsi_a and tree._bsi_b or tree._bsi_a
   if valid_win(other) then
-    pcall(vim.api.nvim_set_option_value, "winfixwidth", false, { win = other })
+    set_win(other, "winfixwidth", false)
   end
   local minw, maxw = pane_width(tree, win)
   local cur = vim.api.nvim_win_get_width(win)
@@ -399,7 +403,7 @@ function M.nudge(tree, delta, win)
   if w > maxw then
     w = maxw
   end
-  pcall(vim.api.nvim_set_option_value, "winfixwidth", true, { win = win })
+  set_win(win, "winfixwidth", true)
   if cur ~= w then
     vim.api.nvim_win_set_width(win, w)
   end
@@ -414,11 +418,11 @@ end
 
 local function apply_width(tree)
   if tree._bsi_pane_width and valid_win(tree._bsi_a) then
-    pcall(vim.api.nvim_set_option_value, "winfixwidth", true, { win = tree._bsi_a })
+    set_win(tree._bsi_a, "winfixwidth", true)
     pcall(vim.api.nvim_win_set_width, tree._bsi_a, tree._bsi_pane_width)
   end
   if tree._bsi_pane_width_b and valid_win(tree._bsi_b) then
-    pcall(vim.api.nvim_set_option_value, "winfixwidth", true, { win = tree._bsi_b })
+    set_win(tree._bsi_b, "winfixwidth", true)
     pcall(vim.api.nvim_win_set_width, tree._bsi_b, tree._bsi_pane_width_b)
   end
 end
@@ -499,6 +503,9 @@ local function arm_keys(tree, buf, win)
   vim.keymap.set("n", "i", function()
     M.open_in_tree(tree)
   end, vim.tbl_extend("force", opts, { desc = "Open file in tree" }))
+  vim.keymap.set("n", "d", function()
+    M.discard(tree)
+  end, vim.tbl_extend("force", opts, { desc = "Discard file changes" }))
 end
 
 local function make_side(tree, role)
@@ -517,7 +524,7 @@ local function make_side(tree, role)
   vim.wo[win].foldmethod = "diff"
   vim.wo[win].scrollbind = false
   vim.wo[win].cursorbind = false
-  pcall(vim.api.nvim_set_option_value, "winfixbuf", true, { win = win })
+  set_win(win, "winfixbuf", true)
   arm_keys(tree, buf, win)
   return win, buf
 end
@@ -600,6 +607,53 @@ local function unmap_tree(tree)
   vim.keymap.set("n", "<", function()
     tree:nudge_width(-3)
   end, { buffer = tree.bufnr, silent = true, desc = "Tree: Narrow tree by 3 columns" })
+  vim.keymap.set("n", "d", function()
+    tree:_delete_node()
+  end, { buffer = tree.bufnr, silent = true, desc = "Tree: Delete file or directory" })
+end
+
+local function plain_editor(win)
+  if not valid_win(win) then
+    return
+  end
+  unlock(win)
+  set_win(win, "winhighlight", "")
+  set_win(win, "winbar", "")
+  local names = {
+    "cursorline",
+    "number",
+    "relativenumber",
+    "wrap",
+    "linebreak",
+    "foldmethod",
+    "foldenable",
+    "foldcolumn",
+    "signcolumn",
+  }
+  for _, name in ipairs(names) do
+    local ok, value = pcall(vim.api.nvim_get_option_value, name, { scope = "global" })
+    if ok then
+      set_win(win, name, value)
+    end
+  end
+  set_win(win, "diff", false)
+  set_win(win, "scrollbind", false)
+  set_win(win, "cursorbind", false)
+end
+
+local function widen_editor(tree, win)
+  if not valid_win(tree.winid) or not valid_win(win) then
+    return
+  end
+  local tree_w = vim.api.nvim_win_get_width(tree.winid)
+  local cur = vim.api.nvim_win_get_width(win)
+  if cur > tree_w then
+    return
+  end
+  local want = (vim.o.columns or 0) - tree_w - 1
+  if want > cur then
+    pcall(vim.api.nvim_win_set_width, win, want)
+  end
 end
 
 local function show_saved(tree, buf, path)
@@ -613,14 +667,89 @@ local function show_saved(tree, buf, path)
     return
   end
   vim.api.nvim_set_current_win(tree.winid)
-  vim.cmd("vsplit")
+  vim.cmd("botright vsplit")
   local win = vim.api.nvim_get_current_win()
-  unlock(win)
+  plain_editor(win)
   if named then
     vim.cmd("edit " .. vim.fn.fnameescape(path))
   else
     vim.api.nvim_win_set_buf(win, buf)
   end
+  if vim.api.nvim_win_get_buf(win) == tree.bufnr then
+    plain_editor(win)
+    if named then
+      vim.cmd("edit " .. vim.fn.fnameescape(path))
+    elseif plain then
+      vim.api.nvim_win_set_buf(win, buf)
+    end
+  end
+  plain_editor(win)
+  widen_editor(tree, win)
+end
+
+local function git_run(root, args)
+  local cmd = { "git", "-C", root, "--no-optional-locks" }
+  for _, arg in ipairs(args) do
+    cmd[#cmd + 1] = arg
+  end
+  local ok, out = pcall(function()
+    return vim.system(cmd, { text = true }):wait()
+  end)
+  if not ok then
+    return nil
+  end
+  return out
+end
+
+local function discard_file(root, abs)
+  local rel = repo_rel(root, abs)
+  if rel == "" or rel:sub(1, 1) == "/" then
+    return false
+  end
+  for seg in rel:gmatch("[^/]+") do
+    if seg == "." or seg == ".." then
+      return false
+    end
+  end
+  local uv = vim.uv or vim.loop
+  local lst = uv.fs_lstat(abs)
+  if lst and lst.type == "directory" then
+    return false
+  end
+  local probe = git_run(root, { "cat-file", "-e", "HEAD:" .. rel })
+  if probe and probe.code == 0 then
+    local restored = git_run(root, { "restore", "--source=HEAD", "--staged", "--worktree", "--", rel })
+    return restored and restored.code == 0
+  end
+  if not probe or probe.code ~= 128 then
+    return false
+  end
+  git_run(root, { "reset", "-q", "HEAD", "--", rel })
+  git_run(root, { "rm", "-q", "--cached", "-f", "--", rel })
+  if not lst then
+    return true
+  end
+  return vim.fn.delete(abs) == 0
+end
+
+function M.discard(tree)
+  if not tree or not tree.git_view then
+    return
+  end
+  local path = M.file_at(tree)
+  if not path or path == "" or not tree.root_path or tree.root_path == "" then
+    return
+  end
+  local full = vim.fn.fnamemodify(path, ":p")
+  full = full:gsub("/+$", "")
+  local abs = vim.fn.resolve(full)
+  local rel = repo_rel(tree.root_path, abs)
+  if not discard_file(tree.root_path, abs) then
+    vim.notify("Failed to discard " .. rel, vim.log.levels.ERROR)
+    return
+  end
+  pcall(vim.cmd, "checktime")
+  tree:refresh()
 end
 
 function M.file_at(tree)
@@ -642,6 +771,68 @@ function M.file_at(tree)
   end
 end
 
+local function capture_place(tree)
+  local cur = vim.api.nvim_get_current_win()
+  local from_head = cur == tree._bsi_b
+  if cur ~= tree._bsi_a and not from_head then
+    return nil
+  end
+  if not valid_win(cur) then
+    return nil
+  end
+  return vim.api.nvim_win_call(cur, function()
+    local view = vim.fn.winsaveview()
+    local lnum = view.lnum or 1
+    if from_head then
+      lnum = M.pair_line(tree._bsi_hunks, lnum, true)
+    end
+    return {
+      lnum = lnum,
+      col = view.col or 0,
+      leftcol = view.leftcol or 0,
+      winline = vim.fn.winline(),
+    }
+  end)
+end
+
+local function apply_place(place)
+  if not place then
+    return
+  end
+  local last = vim.api.nvim_buf_line_count(0)
+  local lnum = place.lnum or 1
+  if lnum < 1 then
+    lnum = 1
+  end
+  if lnum > last then
+    lnum = last
+  end
+  local text = vim.api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1] or ""
+  local col = place.col or 0
+  if col < 0 then
+    col = 0
+  end
+  if col > #text then
+    col = #text
+  end
+  vim.api.nvim_win_set_cursor(0, { lnum, col })
+  pcall(vim.cmd, "normal! zt")
+  local want = place.winline or 1
+  local height = vim.api.nvim_win_get_height(0)
+  if want > height then
+    want = height
+  end
+  if want > 1 then
+    pcall(vim.cmd, "normal! " .. (want - 1) .. "\x19")
+  end
+  local view = vim.fn.winsaveview()
+  view.lnum = lnum
+  view.col = col
+  view.leftcol = place.leftcol or 0
+  view.curswant = col
+  vim.fn.winrestview(view)
+end
+
 function M.open_in_tree(tree)
   if not tree then
     return
@@ -650,6 +841,7 @@ function M.open_in_tree(tree)
   if not path or path == "" then
     return
   end
+  local place = capture_place(tree)
   local full = vim.fn.fnamemodify(path, ":p")
   full = full:gsub("/+$", "")
   path = vim.fn.resolve(full)
@@ -670,6 +862,8 @@ function M.open_in_tree(tree)
     return
   end
   show_saved(tree, nil, path)
+  apply_place(place)
+  vim.cmd.stopinsert()
   local tree_mod = require("bsi.ui.tree")
   tree_mod.set_opened_buffer(vim.api.nvim_get_current_buf())
   tree._visible_dirty = true
