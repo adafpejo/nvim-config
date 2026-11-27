@@ -1,3 +1,8 @@
+if vim.g.bsi_neotest_ready then
+    return
+end
+vim.g.bsi_neotest_ready = true
+
 local languages = require("languages")
 
 local opts = {

@@ -571,6 +571,21 @@ The system SHALL provide a filesystem-only file tree as a left sidebar. Toggling
 - **THEN** the filesystem tree opens or is already focused
 - **AND** the listing is not limited to git-changed files
 
+### Requirement: Branch comparison lists worktree changes since the base
+
+`<leader>egb` SHALL open the git tree on the current branch compared with its base. The base SHALL be the remote default branch, otherwise the first of `origin/main`, `origin/master`, `main`, and `master` that exists. The comparison SHALL be from the merge-base of that ref and `HEAD` to the worktree. The listing SHALL include committed changes that remain in the worktree, uncommitted edits, and untracked files. BsiDiffViewPanel SHALL show the worktree text on the left and the merge-base blob on the right. `d` SHALL leave the file on disk and in the index unchanged. Pressing `<leader>egb` again SHALL close that tree and the diff panes. `<leader>eg` SHALL keep listing uncommitted changes.
+
+#### Scenario: Review the branch
+
+- **WHEN** the branch has a commit that the base does not
+- **AND** the worktree copy of a listed file differs from `HEAD`
+- **AND** another tracked file differs from the base only in the worktree
+- **AND** an untracked file exists
+- **AND** the user presses `<leader>egb`
+- **THEN** the tree lists the committed change, the uncommitted edit, and the untracked file
+- **AND** the diff shows the worktree text on the left and the merge-base blob on the right
+- **AND** `d` does not change the file
+
 ### Requirement: Tree window is not an edit target
 
 The tree buffer SHALL be a scratch non-file buffer. The tree window SHALL keep that buffer; an edit or picker MUST NOT replace it in place. Opening a file while the tree is focused SHALL land in a normal editor window.

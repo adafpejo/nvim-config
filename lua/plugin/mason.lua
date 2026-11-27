@@ -77,11 +77,59 @@ local function ensure_installed()
     end
 end
 
-if mr.refresh then
-    mr.refresh(ensure_installed)
-else
-    ensure_installed()
+local bins = {
+    "lua-language-server",
+    "gopls",
+    "zls",
+    "astro-ls",
+    "typescript-language-server",
+    "vscode-html-language-server",
+    "vscode-css-language-server",
+    "rust-analyzer",
+    "tailwindcss-language-server",
+    "phpactor",
+    "stylua",
+    "goimports",
+    "golangci-lint",
+    "eslint_d",
+    "luacheck",
+    "prettier",
+    "dlv",
+    "shfmt",
+    "shellcheck",
+}
+
+if languages.java then
+    table.insert(bins, "jdtls")
 end
+
+local missing_bin = false
+for _, bin in ipairs(bins) do
+    if vim.fn.executable(bin) == 0 then
+        missing_bin = true
+        break
+    end
+end
+
+if missing_bin then
+    if mr.refresh then
+        mr.refresh(ensure_installed)
+    else
+        ensure_installed()
+    end
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+    pattern = "mason",
+    once = true,
+    callback = function()
+        if mr.refresh then
+            mr.refresh(ensure_installed)
+        else
+            ensure_installed()
+        end
+    end,
+})
 
 -- Groovy LS is optional. It installs on the first Groovy buffer when
 -- languages.java and languages.groovy are both true.

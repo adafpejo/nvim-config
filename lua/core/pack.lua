@@ -52,9 +52,6 @@ vim.pack.add({
     -- named TUI floats (hide window, keep job)
     gh("akinsho/toggleterm.nvim"),
 
-    -- markdown
-    gh("MeanderingProgrammer/render-markdown.nvim"),
-
     -- ui
     gh("rcarriga/nvim-notify"),
     gh("nvim-lualine/lualine.nvim"),
@@ -116,9 +113,12 @@ vim.pack.add({
     -- claude code
     gh("greggh/claude-code.nvim"),
 
-    -- snippet runner (Rust binary; compiled via PackChanged + install.sh)
-    gh("michaelb/sniprun"),
 })
+
+vim.pack.add({
+    gh("MeanderingProgrammer/render-markdown.nvim"),
+    gh("michaelb/sniprun"),
+}, { load = function() end })
 
 -- Java plugins. Toggle in lua/languages.local.lua.
 if languages.java then
@@ -132,31 +132,143 @@ end
 require("plugin.mason")
 require("plugin.blink")
 require("plugin.gitsigns")
-require("plugin.diffview")
-require("plugin.nvim-tree")
 require("plugin.lualine")
 require("plugin.treesitter")
-require("plugin.telescope")
-require("plugin.test")
 require("plugin.conform")
 require("plugin.lint")
-require("plugin.render-markdown")
-require("plugin.sniprun")
-require("plugin.toggleterm")
-require("xcodebuild").setup({})
-require("grug-far").setup({})
-require("claude-code").setup({
-  window = {
-    position = "float",
-    float = {
-      width = "90%",      -- Take up 90% of the editor width
-      height = "90%",     -- Take up 90% of the editor height
-      row = "center",     -- Center vertically
-      col = "center",     -- Center horizontally
-      relative = "editor",
-      border = "double",  -- Use double border style
-    },
-  },
+
+local lazy = require("core.lazy")
+
+lazy.on_prefix("telescope", function()
+    require("plugin.telescope")
+end)
+lazy.on_exact("diffview", function()
+    require("plugin.diffview")
+end)
+lazy.on_prefix("nvim-tree", function()
+    require("plugin.nvim-tree")
+end)
+lazy.on_prefix("neotest", function()
+    require("plugin.test")
+end)
+lazy.on_prefix("coverage", function()
+    require("plugin.test")
+end)
+lazy.on_prefix("grug-far", function()
+    if vim.g.bsi_grug_ready then
+        return
+    end
+    vim.g.bsi_grug_ready = true
+    require("grug-far").setup({})
+end)
+
+local function load_sniprun()
+    if vim.g.bsi_sniprun_ready then
+        return
+    end
+    vim.g.bsi_sniprun_ready = true
+    lazy.packadd("sniprun")
+    require("plugin.sniprun")
+end
+
+lazy.on_prefix("sniprun", load_sniprun)
+lazy.on_cmd({ "SnipRun", "SnipInfo", "SnipClose", "SnipReset", "SnipReplMemoryClean" }, load_sniprun)
+
+local function snip_key(plug)
+    return function()
+        load_sniprun()
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(plug, true, false, true), "m", false)
+    end
+end
+
+vim.keymap.set({ "n", "v" }, "<leader>rr", snip_key("<Plug>SnipRun"), { silent = true, desc = "SnipRun" })
+vim.keymap.set("n", "<leader>rR", snip_key("<Plug>SnipRunOperator"), { silent = true, desc = "SnipRun operator" })
+vim.keymap.set("n", "<leader>rc", snip_key("<Plug>SnipClose"), { silent = true, desc = "SnipRun close" })
+vim.keymap.set("n", "<leader>rx", snip_key("<Plug>SnipReset"), { silent = true, desc = "SnipRun reset" })
+
+local function load_markdown()
+    if vim.g.bsi_markdown_ready then
+        return
+    end
+    vim.g.bsi_markdown_ready = true
+    require("plugin.render-markdown")
+    lazy.packadd("render-markdown.nvim")
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+    pattern = { "markdown", "markdown.mdx" },
+    callback = function()
+        load_markdown()
+    end,
 })
 
--- require("jdtls").setup()
+local function load_toggleterm()
+    require("plugin.toggleterm")
+end
+
+lazy.on_cmd({ "LazyGit", "LG", "K9S", "LazyDocker" }, load_toggleterm)
+
+local function load_claude()
+    if vim.g.bsi_claude_ready then
+        return
+    end
+    vim.g.bsi_claude_ready = true
+    require("claude-code").setup({
+        window = {
+            position = "float",
+            float = {
+                width = "90%",
+                height = "90%",
+                row = "center",
+                col = "center",
+                relative = "editor",
+                border = "double",
+            },
+        },
+    })
+end
+
+lazy.on_cmd({ "ClaudeCode", "ClaudeCodeVersion" }, load_claude)
+
+local function load_xcode()
+    if vim.g.bsi_xcode_ready then
+        return
+    end
+    vim.g.bsi_xcode_ready = true
+    require("xcodebuild").setup({})
+    if vim.v.vim_did_enter == 1 then
+        pcall(function()
+            require("xcodebuild.project.appdata").load_last_report()
+        end)
+    end
+end
+
+lazy.on_cmd("Xcodebuild*", load_xcode)
+vim.api.nvim_create_autocmd("FileType", {
+    pattern = { "swift", "objc", "objcpp" },
+    callback = function()
+        load_xcode()
+    end,
+})
+vim.api.nvim_create_autocmd("VimEnter", {
+    callback = function()
+        local projects = vim.fn.glob("*.xcodeproj", false, true)
+        local spaces = vim.fn.glob("*.xcworkspace", false, true)
+        if projects[1] or spaces[1] then
+            load_xcode()
+        end
+    end,
+})
+
+lazy.on_cmd({
+    "Coverage",
+    "CoverageLoad",
+    "CoverageLoadLcov",
+    "CoverageShow",
+    "CoverageHide",
+    "CoverageToggle",
+    "CoverageClear",
+    "CoverageSummary",
+}, function()
+    require("plugin.test")
+end)

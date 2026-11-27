@@ -1,3 +1,7 @@
+if vim.g.bsi_diffview_ready then
+    return
+end
+
 local actions = require("diffview.actions")
 require('diffview').setup({
     file_history_view = 'list',
@@ -37,4 +41,6 @@ require('diffview').setup({
         }
     }
 })
+
+vim.g.bsi_diffview_ready = true
 

@@ -1,3 +1,8 @@
+if vim.g.bsi_toggleterm_ready then
+    return
+end
+vim.g.bsi_toggleterm_ready = true
+
 require("toggleterm").setup({
     open_mapping = false,
     start_in_insert = true,

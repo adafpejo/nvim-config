@@ -1,6 +1,6 @@
 -- render-markdown.nvim: in-buffer markdown preview
 -- https://github.com/MeanderingProgrammer/render-markdown.nvim
-require("render-markdown").setup({
+vim.g.render_markdown_config = {
     enabled = true,
     file_types = { "markdown" },
     -- Render in normal/command; raw source while inserting
@@ -57,4 +57,8 @@ require("render-markdown").setup({
             },
         },
     },
-})
+}
+
+if vim.g.loaded_render_markdown then
+    require("render-markdown").setup(vim.g.render_markdown_config)
+end

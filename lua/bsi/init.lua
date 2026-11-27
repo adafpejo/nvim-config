@@ -2,13 +2,15 @@ require("bsi.tail-file")
 require("bsi.postload")
 require("bsi.remap")
 require("bsi.notes")
-local nt_api      = require("nvim-tree.api")
 
 require("bsi.ui.tree").setup()
-require('notify').setup({
-    timeout = 200
+local loaded_telescope = vim.g.loaded_telescope
+vim.g.loaded_telescope = nil
+require("notify").setup({
+    timeout = 200,
 })
-vim.notify_popup = require('notify')
+vim.g.loaded_telescope = loaded_telescope
+vim.notify_popup = require("notify")
 
 
 -- Autocmds are automatically loaded on the VeryLazy event
@@ -23,16 +25,6 @@ local autocmd = vim.api.nvim_create_autocmd
 
 local bsiGroup = augroup("bsi")
 
--- Do not eagerly open nvim-tree on startup. The BSI tree (bsi.ui.tree) is the primary
--- file tree used by <leader>ee / ge / layouts. nvim-tree is available as a fallback.
--- vim.api.nvim_create_autocmd({"VimEnter"}, {
---     group = bsiGroup,
---     callback = function()
---         nt_api.tree.open({ update_root = true })
---         nt_api.tree.toggle()
---     end
--- })
--- avoid new comment
 vim.api.nvim_create_autocmd("FileType", {
     group = bsiGroup,
     pattern = "*",
@@ -55,12 +47,6 @@ autocmd("BufWritePre", {
         vim.cmd("silent! EslintFixAll")
     end,
 })
-autocmd("FileType", {
-    callback = function()
-        pcall(vim.treesitter.start)
-    end,
-})
-
 -- swap file pre choice
 autocmd("SwapExists", {
   callback = function()

@@ -40,7 +40,7 @@ vim.cmd.colorscheme("tokyonight-night")
 vim.keymap.set({ "n", "t" }, "<leader>lg", function()
     require("bsi.tui").toggle("lazygit")
 end, { desc = "LazyGit", noremap = true })
-vim.keymap.set("n", "<leader>z", "<cmd>Zen<CR>", { desc = "Zen mod", noremap = true })
+vim.keymap.set("n", "<leader>z", "<cmd>ZenMode<CR>", { desc = "Zen mod", noremap = true })
 
 -- harpoon keymap
 vim.keymap.set("n", "<leader>hh", ":lua require('harpoon.ui').toggle_quick_menu()<CR>", { desc = "Harpoon menu", noremap = true })
@@ -51,25 +51,25 @@ vim.keymap.set("n", "<leader>hp", ":lua require('harpoon.ui').nav_prev()<CR>", {
 vim.keymap.set("n", "<leader>ht", ":lua require('harpoon.term').gotoTerminal(1)<CR>", { desc = "Terminal", noremap = true })
 
 vim.schedule(function()
-    vim.lsp.handlers['textDocument/hover'] = function(err, result, ctx, config)
-        vim.notify('hover handler called', vim.log.levels.INFO)
+    local hover = vim.lsp.handlers["textDocument/hover"]
+    vim.lsp.handlers["textDocument/hover"] = function(err, result, ctx, config)
         if result and result.contents then
-            local value = type(result.contents) == 'table'
-                and result.contents.value
-                or result.contents
-
-            value = value:gsub('%[([^%]]+)%]%(jdt://[^%)]+%)', '`%1`')
-            value = value:gsub('jdt://%S+', '')
-            value = value:gsub(' %*  ', '• ')
-            value = value:gsub('\n\n\n+', '\n\n')
-            value = value:gsub('\n%s+\n', '\n\n')
-
-            if type(result.contents) == 'table' then
-                result.contents.value = value
-            else
-                result.contents = value
+            local value = type(result.contents) == "table" and result.contents.value or result.contents
+            if type(value) == "string" then
+                value = value:gsub("%[([^%]]+)%]%(jdt://[^%)]+%)", "`%1`")
+                value = value:gsub("jdt://%S+", "")
+                value = value:gsub(" %*  ", "• ")
+                value = value:gsub("\n\n\n+", "\n\n")
+                value = value:gsub("\n%s+\n", "\n\n")
+                if type(result.contents) == "table" then
+                    result.contents.value = value
+                else
+                    result.contents = value
+                end
             end
         end
-        vim.lsp.handlers['textDocument/hover'](err, result, ctx, config)
+        if hover then
+            hover(err, result, ctx, config)
+        end
     end
 end)

@@ -9,7 +9,7 @@ vim.keymap.set({ "n", "t" }, "<leader>lg", function()
     require("bsi.tui").toggle("lazygit")
 end, { desc = "LazyGit", noremap = true })
 vim.keymap.set('n', '<leader>cc', '<cmd>ClaudeCode<CR>', { desc = 'Toggle Claude Code', noremap = true })
-vim.keymap.set("n", "<leader>z", "<cmd>Zen<CR>", { desc = "Zen mod", noremap = true })
+vim.keymap.set("n", "<leader>z", "<cmd>ZenMode<CR>", { desc = "Zen mod", noremap = true })
 
 -- harpoon keymap
 vim.keymap.set("n", "<leader>hh", ":lua require('harpoon.ui').toggle_quick_menu()<CR>", { desc = "Harpoon menu", noremap = true })
@@ -97,6 +97,9 @@ end, { noremap = true, desc = "Toggle BSI Tree" })
 vim.keymap.set("n", "<leader>eg", function()
     require("bsi.ui.tree").open_git_view()
 end, { noremap = true, desc = "BSI Tree: git changes" })
+vim.keymap.set("n", "<leader>egb", function()
+    require("bsi.ui.tree").open_branch_view()
+end, { noremap = true, desc = "BSI Tree: branch changes" })
 
 -- BSI Tree open/focus (legacy <leader>ge alias; git-changes mode was removed for performance)
 vim.keymap.set("n", "<leader>ge", function()
@@ -119,15 +122,13 @@ vim.keymap.set("n", "<leader>fw", function()
     })
 
     local timer = vim.loop.new_timer()
-
-    -- timeout to wait telescope result
-    timer:start(
-        50,
-        0,
-        vim.schedule_wrap(function()
+    timer:start(50, 0, function()
+        timer:stop()
+        timer:close()
+        vim.schedule(function()
             vim.cmd("stopinsert")
         end)
-    )
+    end)
 end, { desc = "Find string in cwd" })
 vim.keymap.set(
     "n",

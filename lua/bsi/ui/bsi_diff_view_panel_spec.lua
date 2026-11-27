@@ -587,5 +587,75 @@ describe("bsi.ui.bsi_diff_view_panel", function()
         return head == "old" and work == "new" and not tree._refreshing
       end))
     end)
+
+    it("paints an added file as additions and a modified file as edits", function()
+      write_file(tmp .. "/mod.txt", "alpha\nbeta\ngamma\n")
+      git(tmp, { "add", "mod.txt" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "mod" })
+      write_file(tmp .. "/mod.txt", "alpha\nBETA\ngamma\nextra\n")
+      write_file(tmp .. "/add.txt", "one\ntwo\nthree\n")
+      write_file(tmp .. "/gone.txt", "del1\ndel2\n")
+      git(tmp, { "add", "gone.txt" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "gone" })
+      vim.fn.delete(tmp .. "/gone.txt")
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+
+      local function hl(win, line)
+        return vim.api.nvim_win_call(win, function()
+          local id = vim.fn.diff_hlID(line, 1)
+          if id == 0 then
+            return ""
+          end
+          return vim.fn.synIDattr(id, "name")
+        end)
+      end
+
+      local function show(path, needle)
+        panel.show(tree, path)
+        assert.is_true(vim.wait(4000, function()
+          if not tree._bsi_a_buf or not tree._bsi_b_buf then
+            return false
+          end
+          if not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) or not vim.api.nvim_buf_is_valid(tree._bsi_b_buf) then
+            return false
+          end
+          local work = table.concat(vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 0, -1, false), "\n")
+          local head = table.concat(vim.api.nvim_buf_get_lines(tree._bsi_b_buf, 0, -1, false), "\n")
+          local found = work:find(needle, 1, true) or head:find(needle, 1, true)
+          return found ~= nil
+        end))
+      end
+
+      show(tree.root_path .. "/add.txt", "one")
+      assert.equals("DiffAdd", hl(tree._bsi_a, 1))
+      assert.equals("DiffAdd", hl(tree._bsi_a, 2))
+      assert.equals("DiffAdd", hl(tree._bsi_a, 3))
+      assert.equals("", hl(tree._bsi_a, 4))
+      assert.equals("", hl(tree._bsi_b, 1))
+      assert.equals(1, vim.api.nvim_win_call(tree._bsi_a, function()
+        return vim.fn.line("w0")
+      end))
+
+      show(tree.root_path .. "/mod.txt", "BETA")
+      assert.equals("", hl(tree._bsi_a, 1))
+      assert.equals("DiffText", hl(tree._bsi_a, 2))
+      assert.equals("", hl(tree._bsi_a, 3))
+      assert.equals("DiffAdd", hl(tree._bsi_a, 4))
+      assert.equals("", hl(tree._bsi_b, 1))
+      assert.equals("DiffText", hl(tree._bsi_b, 2))
+      assert.equals("", hl(tree._bsi_b, 3))
+
+      show(tree.root_path .. "/add.txt", "one")
+      assert.equals("DiffAdd", hl(tree._bsi_a, 1))
+      assert.equals("DiffAdd", hl(tree._bsi_a, 3))
+      assert.equals("", hl(tree._bsi_b, 1))
+
+      show(tree.root_path .. "/gone.txt", "del1")
+      assert.equals("", hl(tree._bsi_a, 1))
+      assert.equals("DiffAdd", hl(tree._bsi_b, 1))
+      assert.equals("DiffAdd", hl(tree._bsi_b, 2))
+      assert.equals("", hl(tree._bsi_b, 3))
+    end)
   end)
 end)

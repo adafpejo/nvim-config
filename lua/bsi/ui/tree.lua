@@ -79,6 +79,7 @@ local git_ignore = require("bsi.git.ignore")
 local git_numstat = require("bsi.git.numstat")
 local git_amd = require("bsi.git.amd")
 local git_tree = require("bsi.ui.git_tree")
+local branch_diff = require("bsi.git.branch")
 local diff_panel = require("bsi.ui.bsi_diff_view_panel")
 
 local function set_win(win, name, value)
@@ -683,7 +684,11 @@ function Tree:_update_winbar()
   end
   local title = self:get_root_path()
   if self.git_view then
-    title = title .. " · changes"
+    if self._branch_view and self._branch_label and self._branch_label ~= "" then
+      title = title .. " · " .. self._branch_label .. "...WORK"
+    else
+      title = title .. " · changes"
+    end
   end
   if self._refreshing then
     title = title .. " (refreshing...)"
@@ -935,6 +940,12 @@ function Tree:_load_git_view()
   local auto_cursor = self._auto_cursor
   self._auto_refresh = nil
   self._auto_cursor = nil
+  local branch_mode = self._branch_view and true or false
+  if not branch_mode then
+    self._branch_base = nil
+    self._branch_rename = nil
+    self._branch_label = nil
+  end
   local was_git = self.git_view and true or false
   self.git_view = true
   self._git_gen = (self._git_gen or 0) + 1
@@ -944,19 +955,31 @@ function Tree:_load_git_view()
   local render_opts = auto and { skip_width = true } or nil
   diff_panel.remember(self)
   local start = self.root_path
-  git_tree.fetch(start, function(git_root, map)
+  local function fail(reason)
+    if gen ~= self._git_gen then
+      return
+    end
+    self._refreshing = false
+    if branch_mode then
+      self._branch_view = false
+      self._branch_base = nil
+      self._branch_rename = nil
+      self._branch_label = nil
+    end
+    if not was_git then
+      self.git_view = false
+      self:refresh()
+    else
+      self:_update_winbar()
+    end
+    vim.notify(reason or "Not a git repository", vim.log.levels.WARN)
+  end
+  local function apply(git_root, map, preset_numstat)
     if gen ~= self._git_gen then
       return
     end
     if not git_root or type(map) ~= "table" then
-      self._refreshing = false
-      if not was_git then
-        self.git_view = false
-        self:refresh()
-      else
-        self:_update_winbar()
-      end
-      vim.notify("Not a git repository", vim.log.levels.WARN)
+      fail("Not a git repository")
       return
     end
     self.root_path = git_root
@@ -973,7 +996,7 @@ function Tree:_load_git_view()
     if not auto then
       self._width_manual = false
     end
-    self:_fetch_numstat(gen, function()
+    local function painted()
       if gen ~= self._git_gen then
         return
       end
@@ -989,7 +1012,35 @@ function Tree:_load_git_view()
       else
         self:_select_git_change()
       end
+    end
+    if preset_numstat then
+      self:_stamp_numstat(self.state.root, preset_numstat)
+      painted()
+      return
+    end
+    self:_fetch_numstat(gen, painted)
+  end
+  if branch_mode then
+    branch_diff.fetch(start, function(info, reason)
+      if gen ~= self._git_gen then
+        return
+      end
+      if not info then
+        fail(reason)
+        return
+      end
+      self._branch_base = info.base
+      self._branch_rename = info.rename
+      self._branch_label = info.label
+      if not auto and not next(info.map) then
+        vim.notify("No changes against " .. info.label, vim.log.levels.INFO)
+      end
+      apply(info.root, info.map, info.numstat or {})
     end)
+    return
+  end
+  git_tree.fetch(start, function(git_root, map)
+    apply(git_root, map, nil)
   end)
 end
 
@@ -2347,27 +2398,55 @@ function M._visible_tree()
   end
 end
 
+local function close_git_tree(t)
+  diff_panel.close(t)
+  t._branch_view = false
+  t._branch_base = nil
+  t._branch_rename = nil
+  t._branch_label = nil
+  if vim.api.nvim_win_is_valid(t.winid) then
+    pcall(vim.api.nvim_set_current_win, t.winid)
+    set_win(t.winid, "winfixbuf", false)
+    set_win(t.winid, "winfixwidth", false)
+  end
+  safe_close_win(t.winid)
+  if M.the_tree == t then
+    M.the_tree = nil
+  end
+end
+
 function M.open_git_view()
   local t = M._visible_tree()
   if t and t.git_view and t.winid and vim.api.nvim_win_is_valid(t.winid) then
-    diff_panel.close(t)
-    if vim.api.nvim_win_is_valid(t.winid) then
-      pcall(vim.api.nvim_set_current_win, t.winid)
-      set_win(t.winid, "winfixbuf", false)
-      set_win(t.winid, "winfixwidth", false)
-    end
-    safe_close_win(t.winid)
-    if M.the_tree == t then
-      M.the_tree = nil
-    end
+    close_git_tree(t)
     return
   end
   if t then
+    t._branch_view = false
     t._git_collapsed = nil
     t:_load_git_view()
     return
   end
   local created = M.new({ git_view = true })
+  created:open()
+  M.the_tree = created
+  created:_load_git_view()
+end
+
+function M.open_branch_view()
+  local t = M._visible_tree()
+  if t and t._branch_view and t.git_view and t.winid and vim.api.nvim_win_is_valid(t.winid) then
+    close_git_tree(t)
+    return
+  end
+  if t then
+    t._branch_view = true
+    t._git_collapsed = nil
+    t:_load_git_view()
+    return
+  end
+  local created = M.new({ git_view = true })
+  created._branch_view = true
   created:open()
   M.the_tree = created
   created:_load_git_view()

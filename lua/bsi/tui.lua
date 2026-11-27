@@ -98,6 +98,10 @@ function M.hide_others(except)
 end
 
 function M.toggle(name)
+    if not M._booted then
+        M._booted = true
+        require("plugin.toggleterm")
+    end
     local t = M.tools[name]
     if not t then
         return

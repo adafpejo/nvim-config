@@ -1,3 +1,8 @@
+if vim.g.bsi_sniprun_cfg then
+    return
+end
+vim.g.bsi_sniprun_cfg = true
+
 local sr = require("sniprun")
 
 sr.setup({
@@ -95,10 +100,6 @@ function sr.info(arg)
   sr.display_lines_in_floating_win(lines)
 end
 
--- Warm the RPC job so the first :SnipInfo / :SnipRun is not also paying startup.
-pcall(sr.start)
-
--- <Plug> maps must be recursive
 vim.keymap.set({ "n", "v" }, "<leader>rr", "<Plug>SnipRun", { silent = true, remap = true, desc = "SnipRun" })
 vim.keymap.set("n", "<leader>rR", "<Plug>SnipRunOperator", { silent = true, remap = true, desc = "SnipRun operator" })
 vim.keymap.set("n", "<leader>rc", "<Plug>SnipClose", { silent = true, remap = true, desc = "SnipRun close" })

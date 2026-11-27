@@ -17,8 +17,12 @@ return {
             runtime = {
                 version = 'LuaJIT', -- Neovim uses LuaJIT
             },
+            diagnostics = {
+                globals = { "vim" },
+            },
             workspace = {
-                library = vim.api.nvim_get_runtime_file("", true), -- Include Neovim runtime files
+                checkThirdParty = false,
+                library = { vim.env.VIMRUNTIME },
             },
             telemetry = { enable = false },                        -- Optional: disable telemetry,
         },

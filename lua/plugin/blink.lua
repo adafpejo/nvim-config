@@ -11,6 +11,15 @@ require("blink.cmp").setup({
             cmdline = {
                 min_keyword_length = 2,
             },
+            buffer = {
+                opts = {
+                    get_bufnrs = function()
+                        return { vim.api.nvim_get_current_buf() }
+                    end,
+                    max_async_buffer_size = 100000,
+                    max_total_buffer_size = 100000,
+                },
+            },
         },
     },
     keymap = {
@@ -53,7 +62,6 @@ require("blink.cmp").setup({
     },
 })
 
-require("luasnip.loaders.from_vscode").lazy_load()
 local gen_loader = require('mini.snippets').gen_loader
 require('mini.snippets').setup({
   snippets = {

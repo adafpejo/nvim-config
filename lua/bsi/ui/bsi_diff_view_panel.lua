@@ -216,15 +216,40 @@ local function focus_tree(tree)
   end
 end
 
-local function fill(buf, text, path)
+local function blank_rows(rows)
+  return #rows == 1 and rows[1] == ""
+end
+
+local function anchor_rows(rows)
+  if rows[#rows] == "" then
+    return rows
+  end
+  local copy = {}
+  for i, line in ipairs(rows) do
+    copy[i] = line
+  end
+  copy[#copy + 1] = ""
+  return copy
+end
+
+local function fill(buf, rows, path)
   vim.bo[buf].modifiable = true
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, text_lines(text))
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, rows)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
   local ft = vim.filetype.match({ filename = path }) or ""
-  if ft ~= "" then
+  if vim.bo[buf].filetype ~= ft then
     vim.bo[buf].filetype = ft
   end
+end
+
+local function pause_diff(win)
+  if not valid_win(win) or not vim.wo[win].diff then
+    return
+  end
+  vim.api.nvim_win_call(win, function()
+    pcall(vim.cmd, "diffoff")
+  end)
 end
 
 local function paint(win, title)
@@ -732,8 +757,19 @@ local function discard_file(root, abs)
   return vim.fn.delete(abs) == 0
 end
 
+local function clear_branch(tree)
+  tree._branch_view = false
+  tree._branch_base = nil
+  tree._branch_rename = nil
+  tree._branch_label = nil
+end
+
 function M.discard(tree)
   if not tree or not tree.git_view then
+    return
+  end
+  if tree._branch_base and tree._branch_base ~= "" then
+    vim.notify("Branch comparison is read-only", vim.log.levels.WARN)
     return
   end
   local path = M.file_at(tree)
@@ -850,6 +886,7 @@ function M.open_in_tree(tree)
   local exists = stat and stat.type == "file"
   tree._git_gen = (tree._git_gen or 0) + 1
   tree.git_view = false
+  clear_branch(tree)
   tree._git_selected = nil
   tree._bsi_file = nil
   unmap_tree(tree)
@@ -879,6 +916,7 @@ function M.quit(tree)
   local buf = tree._bsi_saved_buf
   tree._git_gen = (tree._git_gen or 0) + 1
   tree.git_view = false
+  clear_branch(tree)
   unmap_tree(tree)
   M.close(tree)
   tree._bsi_saved_buf = nil
@@ -895,11 +933,59 @@ function M.leave(tree)
   local buf = tree._bsi_saved_buf
   tree._git_gen = (tree._git_gen or 0) + 1
   tree.git_view = false
+  clear_branch(tree)
   unmap_tree(tree)
   M.close(tree)
   tree._bsi_saved_buf = nil
   tree._bsi_saved_path = nil
   show_saved(tree, buf, path)
+end
+
+local function git_blob(root, spec, done)
+  vim.system({ "git", "-C", root, "--no-optional-locks", "show", spec }, { text = true }, function(obj)
+    vim.schedule(function()
+      if obj and obj.code == 0 then
+        done(obj.stdout or "")
+      else
+        done("")
+      end
+    end)
+  end)
+end
+
+local function present(tree, gen, rel, path, left_text, right_text, left_label, right_label)
+  if gen ~= tree._bsi_gen then
+    return
+  end
+  if not side_ok(tree, tree._bsi_a, tree._bsi_a_buf, "a") or not side_ok(tree, tree._bsi_b, tree._bsi_b_buf, "b") then
+    return
+  end
+  local hunks = diff_indices(right_text, left_text)
+  tree._bsi_hunks = hunks
+  local right_rows = text_lines(right_text)
+  local left_rows = text_lines(left_text)
+  if blank_rows(right_rows) ~= blank_rows(left_rows) then
+    if blank_rows(right_rows) then
+      left_rows = anchor_rows(left_rows)
+    else
+      right_rows = anchor_rows(right_rows)
+    end
+  end
+  pause_diff(tree._bsi_a)
+  pause_diff(tree._bsi_b)
+  fill(tree._bsi_a_buf, left_rows, path)
+  fill(tree._bsi_b_buf, right_rows, path)
+  paint(tree._bsi_a, " BsiDiffViewPanel  " .. left_label .. "  " .. rel)
+  paint(tree._bsi_b, " BsiDiffViewPanel  " .. right_label .. "  " .. rel)
+  sync_diff(tree._bsi_a)
+  sync_diff(tree._bsi_b)
+  local head_line, work_line = 1, 1
+  if hunks[1] then
+    head_line, work_line = M.change_lines(hunks[1])
+  end
+  align_change(tree, head_line, work_line)
+  apply_width(tree)
+  focus_tree(tree)
 end
 
 function M.show(tree, abs_path)
@@ -915,33 +1001,24 @@ function M.show(tree, abs_path)
   tree._bsi_gen = (tree._bsi_gen or 0) + 1
   local gen = tree._bsi_gen
   local rel = repo_rel(tree.root_path, abs_path)
-  local work = read_disk(abs_path)
   local root = tree.root_path
-  vim.system({ "git", "-C", root, "--no-optional-locks", "show", "HEAD:" .. rel }, { text = true }, function(obj)
-    vim.schedule(function()
-      if gen ~= tree._bsi_gen then
-        return
-      end
-      if not side_ok(tree, tree._bsi_a, tree._bsi_a_buf, "a") or not side_ok(tree, tree._bsi_b, tree._bsi_b_buf, "b") then
-        return
-      end
-      local head = (obj and obj.code == 0) and (obj.stdout or "") or ""
-      local hunks = diff_indices(head, work or "")
-      tree._bsi_hunks = hunks
-      fill(tree._bsi_a_buf, work or "", abs_path)
-      fill(tree._bsi_b_buf, head, abs_path)
-      paint(tree._bsi_a, " BsiDiffViewPanel  WORK  " .. rel)
-      paint(tree._bsi_b, " BsiDiffViewPanel  HEAD  " .. rel)
-      sync_diff(tree._bsi_a)
-      sync_diff(tree._bsi_b)
-      local head_line, work_line = 1, 1
-      if hunks[1] then
-        head_line, work_line = M.change_lines(hunks[1])
-      end
-      align_change(tree, head_line, work_line)
-      apply_width(tree)
-      focus_tree(tree)
+  local base = tree._branch_base
+  if type(base) == "string" and base ~= "" then
+    local old_rel = rel
+    local ren = tree._branch_rename
+    if ren and ren[abs_path] and ren[abs_path] ~= "" then
+      old_rel = ren[abs_path]
+    end
+    local right_label = tree._branch_label or "BASE"
+    local work = read_disk(abs_path) or ""
+    git_blob(root, base .. ":" .. old_rel, function(text)
+      present(tree, gen, rel, abs_path, work, text, "WORK", right_label)
     end)
+    return
+  end
+  local work = read_disk(abs_path)
+  git_blob(root, "HEAD:" .. rel, function(head)
+    present(tree, gen, rel, abs_path, work or "", head, "WORK", "HEAD")
   end)
 end
 

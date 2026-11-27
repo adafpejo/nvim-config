@@ -1,3 +1,8 @@
+if vim.g.bsi_telescope_ready then
+    return
+end
+vim.g.bsi_telescope_ready = true
+
 require("telescope").setup({
     defaults = {
         file_ignore_patterns = { ".git/", "node_modules", "poetry.lock" },
@@ -77,4 +82,8 @@ require("telescope").setup({
         },
     }
 })
+
+pcall(function()
+    require("telescope").load_extension("notify")
+end)
 

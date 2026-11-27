@@ -181,6 +181,15 @@ function M.system_with_timeout(cmd, timeout)
 
     local result = { output = "", error = "", exit_code = nil }
     local timer = vim.loop.new_timer()
+    local timer_closed = false
+    local function close_timer()
+        if timer_closed then
+            return
+        end
+        timer_closed = true
+        timer:stop()
+        timer:close()
+    end
 
     -- Start the job asynchronously
     local job_id = vim.fn.jobstart(cmd, {
@@ -198,21 +207,18 @@ function M.system_with_timeout(cmd, timeout)
         end,
         on_exit = function(_, code)
             result.exit_code = code
-            timer:stop()
-            timer:close()
+            close_timer()
             async.resume(co, result)
         end,
     })
 
-    -- Set up the timer to enforce the timeout
     timer:start(timeout, 0, function()
+        close_timer()
         if result.exit_code == nil then
             vim.schedule(function()
-                -- Job is still running; stop it
                 vim.fn.jobstop(job_id)
                 result.error = "Command timed out"
                 result.exit_code = -1
-                -- already in wraper
                 async.co.resume(co, result)
             end)
         end

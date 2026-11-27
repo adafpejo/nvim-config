@@ -237,33 +237,52 @@ end, {
 ---
 
 --- dap keymap
-local dap = require('dap')
+local dap_ready = false
 
-dap.adapters.go = {
-  type = "server",
-  host = "127.0.0.1",
-  port = "38697",
-}
+local function ensure_dap()
+  if not dap_ready then
+    dap_ready = true
+    local dap = require("dap")
+    dap.adapters.go = {
+      type = "server",
+      host = "127.0.0.1",
+      port = "38697",
+    }
+    dap.configurations.go = {
+      {
+        type = "go",
+        name = "Attach to headless",
+        request = "attach",
+        mode = "remote",
+      },
+    }
+  end
+  return require("dap")
+end
 
-dap.configurations.go = {
-  {
-    type = "go",
-    name = "Attach to headless",
-    request = "attach",
-    mode = "remote",
-  },
-}
-
-vim.keymap.set('n', '<F5>',  dap.continue)
-vim.keymap.set('n', '<F10>', dap.step_over)
-vim.keymap.set('n', '<F11>', dap.step_into)
-vim.keymap.set('n', '<S-F11>', dap.step_out)
-vim.keymap.set('n', '<F9>',  dap.toggle_breakpoint)
-vim.keymap.set('n', '<F12>', dap.terminate)
-
-vim.keymap.set('n', '<leader>db', dap.toggle_breakpoint)
-vim.keymap.set('n', '<leader>dc', function()
-  dap.set_breakpoint(vim.fn.input('Breakpoint condition: '))
+vim.keymap.set("n", "<F5>", function()
+  ensure_dap().continue()
+end)
+vim.keymap.set("n", "<F10>", function()
+  ensure_dap().step_over()
+end)
+vim.keymap.set("n", "<F11>", function()
+  ensure_dap().step_into()
+end)
+vim.keymap.set("n", "<S-F11>", function()
+  ensure_dap().step_out()
+end)
+vim.keymap.set("n", "<F9>", function()
+  ensure_dap().toggle_breakpoint()
+end)
+vim.keymap.set("n", "<F12>", function()
+  ensure_dap().terminate()
+end)
+vim.keymap.set("n", "<leader>db", function()
+  ensure_dap().toggle_breakpoint()
+end)
+vim.keymap.set("n", "<leader>dc", function()
+  ensure_dap().set_breakpoint(vim.fn.input("Breakpoint condition: "))
 end)
 ---
 
@@ -271,10 +290,6 @@ vim.keymap.set("v", "<leader>s", function()
     local visual = nvim.get_visual_selection()
     system.open_url(visual)
 end, { noremap = true, desc = "Open visual selection as URL/path with system handler" })
-
-local telescope = require('telescope')
-local actions = require('telescope.actions')
-local action_state = require('telescope.actions.state')
 
 -- Function to fetch TypeScript files with type issues
 local function get_tsc_error_files()
@@ -299,6 +314,9 @@ end
 -- Telescope picker to iterate over files with issues
 local function tsc_files_picker()
     local files = get_tsc_error_files()
+    local telescope = require("telescope")
+    local actions = require("telescope.actions")
+    local action_state = require("telescope.actions.state")
 
     telescope.pickers.new({}, {
         prompt_title = 'TSC Issues',

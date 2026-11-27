@@ -106,11 +106,17 @@ if languages.java then
 end
 
 vim.api.nvim_create_autocmd('FileType', {
-    callback = function()
-        -- Enable treesitter highlighting and disable regex syntax
-        pcall(vim.treesitter.start)
-        -- Enable treesitter-based indentation
-        vim.bo.indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+    callback = function(ev)
+        local buf = ev.buf
+        if not buf or vim.bo[buf].buftype ~= "" then
+            return
+        end
+        local ok, size = pcall(vim.api.nvim_buf_get_offset, buf, vim.api.nvim_buf_line_count(buf))
+        if ok and size > 1024 * 1024 then
+            return
+        end
+        pcall(vim.treesitter.start, buf)
+        vim.bo[buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
     end,
 })
 

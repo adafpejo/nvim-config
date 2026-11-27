@@ -1,3 +1,8 @@
+if vim.g.bsi_nvim_tree_ready then
+    return
+end
+vim.g.bsi_nvim_tree_ready = true
+
 local system = require("bsi.system")
 
 -- setup

@@ -1,15 +1,20 @@
-local pickers = require "telescope.pickers"
-local finders = require "telescope.finders"
-local make_entry = require "telescope.make_entry"
-local conf = require "telescope.config".values
-
 local M = {}
+
+local function telescope_parts()
+  return {
+    pickers = require("telescope.pickers"),
+    finders = require("telescope.finders"),
+    make_entry = require("telescope.make_entry"),
+    conf = require("telescope.config").values,
+  }
+end
 
 function M.live_multigrep(opts)
   opts = opts or {}
   opts.cwd = opts.cwd or vim.uv.cwd()
+  local parts = telescope_parts()
 
-  local finder = finders.new_async_job {
+  local finder = parts.finders.new_async_job {
     command_generator = function(prompt)
       if not prompt or prompt == "" then
         return nil
@@ -33,15 +38,15 @@ function M.live_multigrep(opts)
         { "--color=never", "--no-heading", "--with-filename", "--line-number", "--column", "--smart-case" },
       }
     end,
-    entry_maker = make_entry.gen_from_vimgrep(opts),
+    entry_maker = parts.make_entry.gen_from_vimgrep(opts),
     cwd = opts.cwd,
   }
 
-  pickers.new(opts, {
+  parts.pickers.new(opts, {
     debounce = 100,
     prompt_title = "Multi Grep",
     finder = finder,
-    previewer = conf.grep_previewer(opts),
+    previewer = parts.conf.grep_previewer(opts),
     sorter = require("telescope.sorters").empty(),
   }):find()
 end
