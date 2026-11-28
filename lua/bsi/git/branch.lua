@@ -1,3 +1,5 @@
+local repos_scan = require("bsi.git.repos")
+
 local M = {}
 
 local function norm_path(p)
@@ -141,28 +143,8 @@ local function git(root, args, cb)
   vim.system(cmd, { cwd = root, text = true, timeout = 8000 }, cb)
 end
 
-function M.fetch(start_path, done)
-  if not start_path or start_path == "" then
-    vim.schedule(function()
-      done(nil, "Not a git repository")
-    end)
-    return
-  end
-  git(start_path, { "rev-parse", "--show-toplevel" }, function(top)
-    if not top or top.code ~= 0 then
-      vim.schedule(function()
-        done(nil, "Not a git repository")
-      end)
-      return
-    end
-    local root = norm_path((top.stdout or ""):gsub("%s+$", ""))
-    if not root or root == "" then
-      vim.schedule(function()
-        done(nil, "Not a git repository")
-      end)
-      return
-    end
-    git(root, { "symbolic-ref", "refs/remotes/origin/HEAD" }, function(sym)
+local function fetch_one(root, done)
+  git(root, { "symbolic-ref", "refs/remotes/origin/HEAD" }, function(sym)
       local candidates = {}
       if sym and sym.code == 0 then
         local ref = (sym.stdout or ""):gsub("%s+", "")
@@ -250,6 +232,100 @@ function M.fetch(start_path, done)
       end
       try(1)
     end)
+end
+
+local function combine(parent, results)
+  local map, rename, numstat = {}, {}, {}
+  local repos = {}
+  local labels = {}
+  for _, info in ipairs(results) do
+    repos[info.root] = {
+      base = info.base,
+      label = info.label,
+      rename = info.rename,
+    }
+    if info.label and info.label ~= "" then
+      labels[info.label] = true
+    end
+    for key, value in pairs(info.map or {}) do
+      map[key] = value
+    end
+    for key, value in pairs(info.rename or {}) do
+      rename[key] = value
+    end
+    for key, value in pairs(info.numstat or {}) do
+      numstat[key] = value
+    end
+  end
+  local label
+  local count = 0
+  for name in pairs(labels) do
+    count = count + 1
+    label = name
+  end
+  if count ~= 1 then
+    label = "repos"
+  end
+  return {
+    root = parent,
+    base = nil,
+    label = label,
+    map = map,
+    rename = rename,
+    numstat = numstat,
+    repos = repos,
+  }
+end
+
+function M.fetch(start_path, done)
+  if not start_path or start_path == "" then
+    vim.schedule(function()
+      done(nil, "Not a git repository")
+    end)
+    return
+  end
+  git(start_path, { "rev-parse", "--show-toplevel" }, function(top)
+    if top and top.code == 0 then
+      local root = norm_path((top.stdout or ""):gsub("%s+$", ""))
+      if root and root ~= "" then
+        fetch_one(root, done)
+        return
+      end
+    end
+    local found = repos_scan.discover(start_path)
+    if #found == 0 then
+      vim.schedule(function()
+        done(nil, "Not a git repository")
+      end)
+      return
+    end
+    if #found == 1 then
+      fetch_one(found[1], done)
+      return
+    end
+    local pending = #found
+    local results = {}
+    local saw_base_miss = false
+    for _, repo in ipairs(found) do
+      fetch_one(repo, function(info, reason)
+        if info then
+          results[#results + 1] = info
+        elseif reason == "No base branch" then
+          saw_base_miss = true
+        end
+        pending = pending - 1
+        if pending > 0 then
+          return
+        end
+        vim.schedule(function()
+          if #results == 0 then
+            done(nil, saw_base_miss and "No base branch" or "Not a git repository")
+            return
+          end
+          done(combine(norm_path(start_path), results))
+        end)
+      end)
+    end
   end)
 end
 

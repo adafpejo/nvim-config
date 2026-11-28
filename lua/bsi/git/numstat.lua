@@ -1,6 +1,8 @@
 -- lua/bsi/git/numstat.lua
 -- Parse and merge git diff --numstat (unstaged + staged). No filesystem scan.
 
+local repos_scan = require("bsi.git.repos")
+
 local M = {}
 
 local function abs_path(git_root, rel)
@@ -116,6 +118,51 @@ local function diff_cmd(git_root, cached)
   return cmd
 end
 
+local function norm_key(path)
+  if not path or path == "" then
+    return path
+  end
+  return vim.fn.resolve(vim.fn.fnamemodify(path, ":p")):gsub("/+$", "")
+end
+
+local function fetch_in(git_root, done)
+  local pending = 2
+  local unstaged, staged
+  local failed = false
+
+  local function finish()
+    pending = pending - 1
+    if pending > 0 then
+      return
+    end
+    vim.schedule(function()
+      if failed then
+        done(nil)
+        return
+      end
+      done(M.merge(unstaged, staged))
+    end)
+  end
+
+  vim.system(diff_cmd(git_root, false), { text = true, timeout = 8000 }, function(obj)
+    if not obj or obj.code ~= 0 then
+      failed = true
+    else
+      unstaged = M.parse(obj.stdout, git_root)
+    end
+    finish()
+  end)
+
+  vim.system(diff_cmd(git_root, true), { text = true, timeout = 8000 }, function(obj)
+    if not obj or obj.code ~= 0 then
+      failed = true
+    else
+      staged = M.parse(obj.stdout, git_root)
+    end
+    finish()
+  end)
+end
+
 --- Async: resolve git root from start_path, then unstaged + staged numstat.
 ---@param start_path string
 ---@param done fun(map: table|nil)
@@ -128,48 +175,50 @@ function M.fetch_async(start_path, done)
   end
 
   toplevel_then(start_path, function(git_root)
-    if not git_root then
+    if git_root and git_root ~= "" then
+      fetch_in(git_root, done)
+      return
+    end
+    local found = repos_scan.discover(start_path)
+    if #found == 0 then
       vim.schedule(function()
         done(nil)
       end)
       return
     end
-
-    local pending = 2
-    local unstaged, staged
-    local failed = false
-
-    local function finish()
-      pending = pending - 1
-      if pending > 0 then
-        return
-      end
-      vim.schedule(function()
-        if failed then
+    if #found == 1 then
+      fetch_in(found[1], done)
+      return
+    end
+    local pending = #found
+    local merged = {}
+    local any = false
+    for _, repo in ipairs(found) do
+      fetch_in(repo, function(map)
+        if type(map) == "table" then
+          any = true
+          for path, ns in pairs(map) do
+            local key = norm_key(path) or path
+            local cur = merged[key]
+            if cur then
+              cur.added = cur.added + (ns.added or 0)
+              cur.deleted = cur.deleted + (ns.deleted or 0)
+            else
+              merged[key] = { added = ns.added or 0, deleted = ns.deleted or 0 }
+            end
+          end
+        end
+        pending = pending - 1
+        if pending > 0 then
+          return
+        end
+        if not any then
           done(nil)
           return
         end
-        done(M.merge(unstaged, staged))
+        done(merged)
       end)
     end
-
-    vim.system(diff_cmd(git_root, false), { text = true, timeout = 8000 }, function(obj)
-      if not obj or obj.code ~= 0 then
-        failed = true
-      else
-        unstaged = M.parse(obj.stdout, git_root)
-      end
-      finish()
-    end)
-
-    vim.system(diff_cmd(git_root, true), { text = true, timeout = 8000 }, function(obj)
-      if not obj or obj.code ~= 0 then
-        failed = true
-      else
-        staged = M.parse(obj.stdout, git_root)
-      end
-      finish()
-    end)
   end)
 end
 

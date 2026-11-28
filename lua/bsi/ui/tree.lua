@@ -33,7 +33,7 @@ M.config = {
   -- Auto window width (columns) from the longest visible row, clamped here.
   width_min = 30,
   width_max = 100,
-  refresh_ms = 5000,
+  refresh_ms = 0,
 }
 
 ---@param lines string[]
@@ -124,6 +124,34 @@ function Renderer.new()
   return setmetatable({}, Renderer)
 end
 
+local function git_repo_row(node)
+  if node.type ~= "directory" and node.type ~= "root" then
+    return false
+  end
+  local path = node.path
+  if not path or path == "" then
+    return false
+  end
+  local uv = vim.uv or vim.loop
+  if uv.fs_stat(path .. "/.git") then
+    return true
+  end
+  local hops = 0
+  for _ in (node.name or ""):gmatch("/") do
+    hops = hops + 1
+  end
+  for _ = 1, hops do
+    path = vim.fn.fnamemodify(path, ":h")
+    if path == "" or path == "/" then
+      break
+    end
+    if uv.fs_stat(path .. "/.git") then
+      return true
+    end
+  end
+  return false
+end
+
 --- Build buffer lines and highlight specs (no window required).
 ---@param nodes bsi.Node[]
 ---@return { lines: string[], highlights: table[] }
@@ -157,7 +185,12 @@ function Renderer:build(nodes)
         icon = ""
         arrow = " "
       end
-      name_hl = "Directory"
+      if git_repo_row(node) then
+        name_hl = "BSITreeGitRepo"
+        icon_hl = "BSITreeGitRepo"
+      else
+        name_hl = "Directory"
+      end
     else
       arrow = "  "
       if node._icon then
@@ -945,6 +978,7 @@ function Tree:_load_git_view()
     self._branch_base = nil
     self._branch_rename = nil
     self._branch_label = nil
+    self._branch_repos = nil
   end
   local was_git = self.git_view and true or false
   self.git_view = true
@@ -965,6 +999,7 @@ function Tree:_load_git_view()
       self._branch_base = nil
       self._branch_rename = nil
       self._branch_label = nil
+      self._branch_repos = nil
     end
     if not was_git then
       self.git_view = false
@@ -1032,8 +1067,13 @@ function Tree:_load_git_view()
       self._branch_base = info.base
       self._branch_rename = info.rename
       self._branch_label = info.label
+      self._branch_repos = info.repos
       if not auto and not next(info.map) then
-        vim.notify("No changes against " .. info.label, vim.log.levels.INFO)
+        local against = info.label or "the base"
+        if info.repos and against == "repos" then
+          against = "nested repositories"
+        end
+        vim.notify("No changes against " .. against, vim.log.levels.INFO)
       end
       apply(info.root, info.map, info.numstat or {})
     end)
@@ -1314,6 +1354,20 @@ function Tree:_bind_git_keys()
   vim.keymap.set("n", "d", function()
     diff_panel.discard(self)
   end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Discard file changes" })
+  vim.keymap.set("n", "l", function()
+    if not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
+      return
+    end
+    local row = vim.api.nvim_win_get_cursor(self.winid)[1]
+    local node = (self.visible_nodes or {})[row]
+    if node and node.type == "file" and node.path and node.path ~= "" and node.path ~= self._bsi_file then
+      self._git_selected = node.path
+      self._bsi_focus_diff = true
+      diff_panel.show(self, node.path)
+      return
+    end
+    diff_panel.focus_work(self)
+  end, { buffer = self.bufnr, silent = true, desc = "Tree: Focus diff" })
 end
 
 function Tree:_git_step(direction)
@@ -2404,6 +2458,7 @@ local function close_git_tree(t)
   t._branch_base = nil
   t._branch_rename = nil
   t._branch_label = nil
+  t._branch_repos = nil
   if vim.api.nvim_win_is_valid(t.winid) then
     pcall(vim.api.nvim_set_current_win, t.winid)
     set_win(t.winid, "winfixbuf", false)
@@ -2512,6 +2567,7 @@ function M.setup(opts)
   vim.api.nvim_set_hl(0, "BSITreeGitAdded", { fg = "#9ece6a", bg = "NONE" })
   vim.api.nvim_set_hl(0, "BSITreeGitModified", { fg = "#e0af68", bg = "NONE" })
   vim.api.nvim_set_hl(0, "BSITreeGitDeleted", { fg = "#f7768e", bg = "NONE" })
+  vim.api.nvim_set_hl(0, "BSITreeGitRepo", { fg = "#bb9af7", bold = true })
   vim.api.nvim_set_hl(0, "BSITreeCopied", { fg = "#9ece6a", italic = true })
   vim.api.nvim_set_hl(0, "BSITreeCut", { fg = "#f7768e", italic = true })
 

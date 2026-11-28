@@ -1,4 +1,5 @@
 local amd = require("bsi.git.amd")
+local repos_scan = require("bsi.git.repos")
 
 local M = {}
 
@@ -185,6 +186,25 @@ function M.apply_collapsed(node, collapsed)
   end
 end
 
+local function status_of(root, done)
+  vim.system(amd.STATUS_CMD, {
+    cwd = root,
+    text = true,
+    timeout = 8000,
+  }, function(st)
+    if not st or st.code ~= 0 then
+      vim.schedule(function()
+        done(nil)
+      end)
+      return
+    end
+    local map = amd.parse_status(st.stdout or "", root)
+    vim.schedule(function()
+      done(map)
+    end)
+  end)
+end
+
 ---@param start_path string
 ---@param done fun(root: string|nil, map: table|nil)
 function M.fetch(start_path, done)
@@ -199,35 +219,55 @@ function M.fetch(start_path, done)
     text = true,
     timeout = 4000,
   }, function(obj)
-    if not obj or obj.code ~= 0 then
-      vim.schedule(function()
-        done(nil, nil)
-      end)
-      return
-    end
-    local root = norm_path((obj.stdout or ""):gsub("%s+$", ""))
-    if not root or root == "" then
-      vim.schedule(function()
-        done(nil, nil)
-      end)
-      return
-    end
-    vim.system(amd.STATUS_CMD, {
-      cwd = root,
-      text = true,
-      timeout = 8000,
-    }, function(st)
-      if not st or st.code ~= 0 then
-        vim.schedule(function()
+    local function deliver(root)
+      status_of(root, function(map)
+        if not map then
           done(root, nil)
-        end)
-        return
-      end
-      local map = amd.parse_status(st.stdout or "", root)
-      vim.schedule(function()
+          return
+        end
         done(root, map)
       end)
-    end)
+    end
+    if obj and obj.code == 0 then
+      local root = norm_path((obj.stdout or ""):gsub("%s+$", ""))
+      if root and root ~= "" then
+        deliver(root)
+        return
+      end
+    end
+    local found = repos_scan.discover(start_path)
+    if #found == 0 then
+      vim.schedule(function()
+        done(nil, nil)
+      end)
+      return
+    end
+    if #found == 1 then
+      deliver(found[1])
+      return
+    end
+    local pending = #found
+    local merged = {}
+    local any = false
+    for _, repo in ipairs(found) do
+      status_of(repo, function(map)
+        if map then
+          any = true
+          for key, value in pairs(map) do
+            merged[key] = value
+          end
+        end
+        pending = pending - 1
+        if pending > 0 then
+          return
+        end
+        if not any then
+          done(nil, nil)
+          return
+        end
+        done(norm_path(start_path), merged)
+      end)
+    end
   end)
 end
 

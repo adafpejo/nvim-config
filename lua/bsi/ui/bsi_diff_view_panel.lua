@@ -216,6 +216,14 @@ local function focus_tree(tree)
   end
 end
 
+function M.focus_work(tree)
+  if not tree or not valid_win(tree._bsi_a) then
+    return false
+  end
+  pcall(vim.api.nvim_set_current_win, tree._bsi_a)
+  return true
+end
+
 local function blank_rows(rows)
   return #rows == 1 and rows[1] == ""
 end
@@ -531,6 +539,9 @@ local function arm_keys(tree, buf, win)
   vim.keymap.set("n", "d", function()
     M.discard(tree)
   end, vim.tbl_extend("force", opts, { desc = "Discard file changes" }))
+  vim.keymap.set("n", "h", function()
+    focus_tree(tree)
+  end, vim.tbl_extend("force", opts, { desc = "Focus the tree" }))
 end
 
 local function make_side(tree, role)
@@ -623,7 +634,7 @@ local function unmap_tree(tree)
   if not tree.bufnr or not vim.api.nvim_buf_is_valid(tree.bufnr) then
     return
   end
-  for _, lhs in ipairs({ "j", "k", "]c", "[c", "i" }) do
+  for _, lhs in ipairs({ "j", "k", "]c", "[c", "i", "l" }) do
     pcall(vim.keymap.del, "n", lhs, { buffer = tree.bufnr })
   end
   vim.keymap.set("n", ">", function()
@@ -762,13 +773,66 @@ local function clear_branch(tree)
   tree._branch_base = nil
   tree._branch_rename = nil
   tree._branch_label = nil
+  tree._branch_repos = nil
+end
+
+local function find_git_root(abs, stop)
+  local uv = vim.uv or vim.loop
+  if not abs or abs == "" then
+    return nil
+  end
+  local dir = vim.fn.resolve(vim.fn.fnamemodify(abs, ":p")):gsub("/+$", "")
+  local st = uv.fs_stat(dir)
+  if not st or st.type ~= "directory" then
+    dir = vim.fn.fnamemodify(dir, ":h"):gsub("/+$", "")
+  end
+  if stop and stop ~= "" then
+    stop = vim.fn.resolve(stop):gsub("/+$", "")
+  else
+    stop = nil
+  end
+  while dir and dir ~= "" do
+    if uv.fs_stat(dir .. "/.git") then
+      return dir
+    end
+    if stop and dir == stop then
+      return nil
+    end
+    local parent = vim.fn.fnamemodify(dir, ":h"):gsub("/+$", "")
+    if parent == dir then
+      return nil
+    end
+    dir = parent
+  end
+end
+
+local function branch_hit(tree, abs)
+  local repos = tree._branch_repos
+  if type(repos) ~= "table" then
+    return nil
+  end
+  local abs_n = vim.fn.resolve(vim.fn.fnamemodify(abs, ":p")):gsub("/+$", "")
+  local best_root, best
+  for root, info in pairs(repos) do
+    local resolved = vim.fn.resolve(root):gsub("/+$", "")
+    if abs_n == resolved or abs_n:sub(1, #resolved + 1) == resolved .. "/" then
+      if not best_root or #resolved > #best_root then
+        best_root = resolved
+        best = info
+      end
+    end
+  end
+  if not best then
+    return nil
+  end
+  return best_root, best
 end
 
 function M.discard(tree)
   if not tree or not tree.git_view then
     return
   end
-  if tree._branch_base and tree._branch_base ~= "" then
+  if tree._branch_view or (tree._branch_base and tree._branch_base ~= "") then
     vim.notify("Branch comparison is read-only", vim.log.levels.WARN)
     return
   end
@@ -779,8 +843,9 @@ function M.discard(tree)
   local full = vim.fn.fnamemodify(path, ":p")
   full = full:gsub("/+$", "")
   local abs = vim.fn.resolve(full)
-  local rel = repo_rel(tree.root_path, abs)
-  if not discard_file(tree.root_path, abs) then
+  local root = find_git_root(abs, tree.root_path) or tree.root_path
+  local rel = repo_rel(root, abs)
+  if not discard_file(root, abs) then
     vim.notify("Failed to discard " .. rel, vim.log.levels.ERROR)
     return
   end
@@ -985,31 +1050,49 @@ local function present(tree, gen, rel, path, left_text, right_text, left_label, 
   end
   align_change(tree, head_line, work_line)
   apply_width(tree)
+  if tree._bsi_focus_diff then
+    tree._bsi_focus_diff = nil
+    if not M.focus_work(tree) then
+      focus_tree(tree)
+    end
+    return
+  end
   focus_tree(tree)
 end
 
 function M.show(tree, abs_path)
   if not tree or not abs_path or abs_path == "" or not valid_win(tree.winid) then
+    if tree then
+      tree._bsi_focus_diff = nil
+    end
     return
   end
   tree._bsi_file = abs_path
   if not ensure(tree) then
+    tree._bsi_focus_diff = nil
     return
   end
   clear_editor(tree)
   place(tree)
   tree._bsi_gen = (tree._bsi_gen or 0) + 1
   local gen = tree._bsi_gen
-  local rel = repo_rel(tree.root_path, abs_path)
-  local root = tree.root_path
-  local base = tree._branch_base
+  local repo_root, info = branch_hit(tree, abs_path)
+  local root = repo_root or find_git_root(abs_path, tree.root_path) or tree.root_path
+  local rel = repo_rel(root, abs_path)
+  local base = info and info.base or nil
+  local right_label = info and info.label or nil
+  local ren = info and info.rename or nil
+  if not base or base == "" then
+    base = tree._branch_base
+    right_label = tree._branch_label
+    ren = tree._branch_rename
+  end
   if type(base) == "string" and base ~= "" then
     local old_rel = rel
-    local ren = tree._branch_rename
     if ren and ren[abs_path] and ren[abs_path] ~= "" then
       old_rel = ren[abs_path]
     end
-    local right_label = tree._branch_label or "BASE"
+    right_label = right_label or "BASE"
     local work = read_disk(abs_path) or ""
     git_blob(root, base .. ":" .. old_rel, function(text)
       present(tree, gen, rel, abs_path, work, text, "WORK", right_label)

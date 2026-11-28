@@ -79,6 +79,42 @@ describe("bsi.ui.tree gitignore and numstat", function()
     assert.is_true(secret.git_ignored)
   end)
 
+  it("highlights a git repository folder and leaves a plain directory", function()
+    tmp = vim.fn.tempname()
+    mkdir(tmp .. "/proj/.git")
+    mkdir(tmp .. "/proj/src")
+    mkdir(tmp .. "/notes")
+    mkdir(tmp .. "/wrap/repo/.git")
+    mkdir(tmp .. "/wrap/repo/src")
+    local built = tree_mod.Renderer.new():build({
+      { name = "proj", path = tmp .. "/proj", type = "directory", depth = 1, expanded = true, children = { {} } },
+      { name = "notes", path = tmp .. "/notes", type = "directory", depth = 1, expanded = false },
+      { name = "src", path = tmp .. "/proj/src", type = "directory", depth = 2, expanded = false },
+      {
+        name = "repo/src",
+        path = tmp .. "/wrap/repo/src",
+        type = "directory",
+        depth = 1,
+        expanded = true,
+        children = { {} },
+      },
+    })
+    local function has(line, group)
+      for _, hl in ipairs(built.highlights) do
+        if hl.line == line and hl.hl == group then
+          return true
+        end
+      end
+      return false
+    end
+    assert.is_true(has(0, "BSITreeGitRepo"))
+    assert.is_true(has(1, "Directory"))
+    assert.is_true(not has(1, "BSITreeGitRepo"))
+    assert.is_true(has(2, "Directory"))
+    assert.is_true(not has(2, "BSITreeGitRepo"))
+    assert.is_true(has(3, "BSITreeGitRepo"))
+  end)
+
   it("greys gitignored rows (arrow through name)", function()
     local renderer = tree_mod.Renderer.new()
     local built = renderer:build({
