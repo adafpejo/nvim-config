@@ -26,6 +26,7 @@ end
 describe("bsi.tui", function()
     before_each(function()
         tui.reset()
+        tui._booted = true
         tui.new_terminal = fake_terminal
         tui.focus = orig_focus
     end)
@@ -35,6 +36,8 @@ describe("bsi.tui", function()
         assert.is_not_nil(tui.tools.lazygit)
         assert.is_not_nil(tui.tools.k9s)
         assert.is_not_nil(tui.tools.grok)
+        assert.is_not_nil(tui.tools.omp)
+        assert.equals("omp", tui.tools.omp.opts.cmd)
         assert.is_not_nil(tui.tools.lazydocker)
         assert.is_not_nil(tui.tools.shell)
         assert.is_nil(tui.last)
@@ -124,6 +127,7 @@ describe("bsi.tui", function()
         assert.is_true(tui.tools.lazygit.opts.close_on_exit)
         assert.is_false(tui.tools.k9s.opts.close_on_exit)
         assert.is_false(tui.tools.grok.opts.close_on_exit)
+        assert.is_false(tui.tools.omp.opts.close_on_exit)
         assert.is_false(tui.tools.lazydocker.opts.close_on_exit)
         assert.is_false(tui.tools.shell.opts.close_on_exit)
         assert.equals("float", tui.tools.k9s.opts.direction)
@@ -135,6 +139,7 @@ describe("bsi.tui", function()
 
         local tmaps = vim.api.nvim_buf_get_keymap(buf, "t")
         local has_hide = false
+        local has_comma = false
         local has_esc = false
         for _, m in ipairs(tmaps) do
             local lhs = m.lhs or ""
@@ -147,10 +152,16 @@ describe("bsi.tui", function()
             end
             if lhs == "<C-Bslash>" or lhs == "<C-\\>" or lhs:find("Bslash", 1, true) then
                 has_hide = true
+                assert.is_true(m.nowait == 1 or m.nowait == true)
+            end
+            if lhs == "<C-,>" or lhs:find(",", 1, true) then
+                has_comma = true
+                assert.is_true(m.nowait == 1 or m.nowait == true)
             end
         end
         assert.is_true(has_esc)
         assert.is_true(has_hide)
+        assert.is_true(has_comma)
         vim.api.nvim_buf_delete(buf, { force = true })
     end)
 end)

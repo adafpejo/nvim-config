@@ -63,7 +63,7 @@ Opening a named TUI SHALL hide any other named TUI float first. Hidden tools SHA
 
 ### Requirement: Named catalog and existing entry points
 
-The manager SHALL expose named sessions for at least `lazygit`, `k9s`, `grok`, `lazydocker`, and `shell`. Existing user commands `:LazyGit`, `:LG`, `:K9S`, and `:LazyDocker` SHALL open those named sessions. Existing keys `<leader>gg` and `<leader>lg` SHALL toggle lazygit; `<leader>dd` SHALL toggle lazydocker.
+The manager SHALL expose named sessions for at least `lazygit`, `k9s`, `grok`, `omp`, `lazydocker`, and `shell`. Existing user commands `:LazyGit`, `:LG`, `:K9S`, and `:LazyDocker` SHALL open those named sessions. Existing keys `<leader>gg` and `<leader>lg` SHALL toggle lazygit; `<leader>dd` SHALL toggle lazydocker.
 
 #### Scenario: Existing lazygit keys use the named session
 
@@ -82,7 +82,7 @@ The manager SHALL expose named sessions for at least `lazygit`, `k9s`, `grok`, `
 
 ### Requirement: Additional keys, last-tool toggle, and picker
 
-`<leader>tk` SHALL toggle k9s. `<leader>xg` SHALL toggle grok. `<C-\>` SHALL toggle the last named tool that was shown, or `shell` if none has been shown yet. A picker (`<leader>T`) SHALL list named tools and toggle the chosen one. These keys SHALL NOT replace neotest's `<leader>tt` (run file) or `<leader>tx` (stop).
+`<leader>tk` SHALL toggle k9s. `<leader>xg` SHALL toggle grok. `<leader>cc` SHALL toggle omp from normal mode and from inside the omp float. Hiding omp SHALL leave its job running. `<C-\>` SHALL toggle the last named tool that was shown, or `shell` if none has been shown yet. A picker (`<leader>T`) SHALL list named tools and toggle the chosen one. These keys SHALL NOT replace neotest's `<leader>tt` (run file) or `<leader>tx` (stop).
 
 #### Scenario: k9s and grok have dedicated keys
 
@@ -90,6 +90,9 @@ The manager SHALL expose named sessions for at least `lazygit`, `k9s`, `grok`, `
 - **THEN** the named k9s session is toggled
 - **WHEN** the user presses `<leader>xg`
 - **THEN** the named grok session is toggled
+- **WHEN** the user presses `<leader>cc` in a normal window or inside the omp float
+- **THEN** the named omp session is toggled
+- **AND** a hide leaves the omp job running
 
 #### Scenario: Last-tool toggle
 
@@ -116,7 +119,7 @@ The manager SHALL expose named sessions for at least `lazygit`, `k9s`, `grok`, `
 
 ### Requirement: TUIs keep Esc and q
 
-Named TUI floats SHALL NOT map Esc or terminal-mode `q` to hide the window. Hide SHALL use the tool's toggle key or `<C-\>`.
+Named TUI floats SHALL NOT map Esc or terminal-mode `q` to hide the window. Hide SHALL use the tool's toggle key, `<C-\>`, or `<C-,>`. Inside the float those two chords SHALL be recognized immediately and SHALL leave the job running.
 
 #### Scenario: Esc reaches the TUI
 
@@ -148,7 +151,7 @@ Quitting lazygit SHALL close its session (the process is meant to exit). For oth
 
 #### Scenario: Other tools keep the buffer after exit
 
-- **WHEN** k9s, grok, lazydocker, or shell exits
+- **WHEN** k9s, grok, omp, lazydocker, or shell exits
 - **THEN** the terminal buffer remains available to read
 - **AND** the float is not wiped solely because the process ended
 

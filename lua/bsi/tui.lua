@@ -15,9 +15,17 @@ function M.reset()
     M.last = nil
 end
 
+local tool_keys = {
+    lazygit = { "<leader>gg", "<leader>lg" },
+    lazydocker = { "<leader>dd" },
+    k9s = { "<leader>tk" },
+    grok = { "<leader>xg" },
+    omp = { "<leader>cc" },
+}
+
 --- Keep the float focused and in terminal mode so k9s/lazygit/grok receive keys.
 function M.focus(term)
-    if not term then
+    if M._suspend_focus or not term then
         return
     end
     local buf = term.bufnr
@@ -43,9 +51,39 @@ local function on_open(term)
         return
     end
 
-    vim.keymap.set("t", "<C-\\>", function()
-        term:toggle()
-    end, { buffer = buf, silent = true, desc = "Hide TUI" })
+    local function hide()
+        local name = term.bsi_name
+        if name and M.tools[name] == term then
+            M.toggle(name)
+            return
+        end
+        if term:is_open() then
+            M._suspend_focus = true
+            term:close()
+            vim.schedule(function()
+                M._suspend_focus = false
+            end)
+        end
+    end
+
+    for _, lhs in ipairs({ "<C-\\>", "<C-,>" }) do
+        vim.keymap.set("t", lhs, hide, {
+            buffer = buf,
+            silent = true,
+            nowait = true,
+            desc = "Hide TUI",
+        })
+    end
+
+    local name = term.bsi_name
+    for _, lhs in ipairs(name and tool_keys[name] or {}) do
+        vim.keymap.set("t", lhs, hide, {
+            buffer = buf,
+            silent = true,
+            nowait = true,
+            desc = "Hide TUI",
+        })
+    end
 
     -- vim-tmux-navigator uses <C-h/j/k/l> in terminal mode and leaves insert.
     -- Neovim also waits on Esc as a keycode prefix (and may leave terminal mode).
@@ -86,7 +124,9 @@ function M.define(name, cmd, extra)
         close_on_exit = false,
         on_open = on_open,
     }, extra)
-    M.tools[name] = M.new_terminal(opts)
+    local term = M.new_terminal(opts)
+    term.bsi_name = name
+    M.tools[name] = term
 end
 
 function M.hide_others(except)
@@ -107,7 +147,11 @@ function M.toggle(name)
         return
     end
     if t:is_open() then
+        M._suspend_focus = true
         t:close()
+        vim.schedule(function()
+            M._suspend_focus = false
+        end)
         return
     end
     M.hide_others(name)
@@ -135,6 +179,7 @@ function M.setup()
     M.define("lazygit", "lazygit", { close_on_exit = true })
     M.define("k9s", "k9s")
     M.define("grok", "grok")
+    M.define("omp", "omp")
     M.define("lazydocker", "lazydocker")
     M.define("shell", vim.o.shell)
 

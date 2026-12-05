@@ -17,7 +17,7 @@ require("blink.cmp").setup({
                         return { vim.api.nvim_get_current_buf() }
                     end,
                     max_async_buffer_size = 100000,
-                    max_total_buffer_size = 100000,
+                    max_total_buffer_size = 200000,
                 },
             },
         },

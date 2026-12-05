@@ -57,6 +57,7 @@ vim.pack.add({
     gh("nvim-lualine/lualine.nvim"),
     gh("MunifTanjim/nui.nvim"),
     gh("folke/zen-mode.nvim"),
+    gh("3rd/image.nvim"),
 
     -- lualine
     gh("nvim-lualine/lualine.nvim"),
@@ -186,11 +187,38 @@ vim.keymap.set("n", "<leader>rR", snip_key("<Plug>SnipRunOperator"), { silent = 
 vim.keymap.set("n", "<leader>rc", snip_key("<Plug>SnipClose"), { silent = true, desc = "SnipRun close" })
 vim.keymap.set("n", "<leader>rx", snip_key("<Plug>SnipReset"), { silent = true, desc = "SnipRun reset" })
 
+local image_patterns = { "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif" }
+
+local function load_image()
+    if vim.g.bsi_image_ready then
+        return
+    end
+    vim.g.bsi_image_ready = true
+    require("plugin.image")
+end
+
+vim.api.nvim_create_autocmd({ "BufWinEnter", "WinNew", "TabEnter" }, {
+    pattern = image_patterns,
+    callback = function(event)
+        local already = vim.g.bsi_image_ready
+        load_image()
+        if already then
+            return
+        end
+        local path = vim.api.nvim_buf_get_name(event.buf)
+        if path == "" then
+            return
+        end
+        require("image").hijack_buffer(path, vim.api.nvim_get_current_win(), event.buf)
+    end,
+})
+
 local function load_markdown()
     if vim.g.bsi_markdown_ready then
         return
     end
     vim.g.bsi_markdown_ready = true
+    load_image()
     require("plugin.render-markdown")
     lazy.packadd("render-markdown.nvim")
 end

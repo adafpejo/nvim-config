@@ -123,8 +123,10 @@ vim.keymap.set({ "n", "t" }, "<leader>gg", function() tui.toggle("lazygit") end,
 vim.keymap.set({ "n", "t" }, "<leader>dd", function() tui.toggle("lazydocker") end, { noremap = true, desc = "Open lazydocker" })
 vim.keymap.set({ "n", "t" }, "<leader>tk", function() tui.toggle("k9s") end, { noremap = true, desc = "k9s" })
 vim.keymap.set({ "n", "t" }, "<leader>xg", function() tui.toggle("grok") end, { noremap = true, desc = "Grok" })
+vim.keymap.set({ "n", "t" }, "<leader>cc", function() tui.toggle("omp") end, { noremap = true, desc = "OMP" })
 vim.keymap.set("n", "<leader>T", function() tui.pick() end, { noremap = true, desc = "CLI tool picker" })
-vim.keymap.set({ "n", "t" }, "<C-\\>", function() tui.toggle_last() end, { noremap = true, desc = "Toggle last tool" })
+vim.keymap.set({ "n", "t" }, "<C-\\>", function() tui.toggle_last() end, { noremap = true, nowait = true, desc = "Toggle last tool" })
+vim.keymap.set({ "n", "t" }, "<C-,>", function() tui.toggle_last() end, { noremap = true, nowait = true, desc = "Toggle last tool" })
 
 -- Gen.nvim
 vim.keymap.set({ "n", "v" }, "<leader>]", ":Gen<CR>")

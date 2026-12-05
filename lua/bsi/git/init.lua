@@ -124,9 +124,9 @@ end
 
 function M.get_gitlab_project_name()
     local git_origin = M.get_remote_origin()
-    assert(git_origin ~= "", "Not found git origin")
-
-    return M.remote.convert_origin_to_project_name(git_origin)
+    assert(git_origin and git_origin ~= "", "Not found git origin")
+    local https = M.remote.convert_remote_to_https(git_origin)
+    return M.remote.convert_origin_to_project_name(https)
 end
 
 -- Re-export / delegate to the remote submodule.
@@ -214,5 +214,8 @@ M.parse_git_status = M.status.parse
 M.enable_git_integration = M.status.enable_git_integration
 M.disable_git_integration = M.status.disable_git_integration
 M.is_git_integration_enabled = M.status.is_git_integration_enabled
+
+M.gitlab = require("bsi.git.gitlab")
+M.range = require("bsi.git.range")
 
 return M

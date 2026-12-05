@@ -75,11 +75,13 @@ local create_fs = require("bsi.fs.create")
 local copy_fs = require("bsi.fs.copy")
 local prune_fs = require("bsi.fs.prune")
 local system = require("bsi.system")
+local image_view = require("bsi.ui.image")
 local git_ignore = require("bsi.git.ignore")
 local git_numstat = require("bsi.git.numstat")
 local git_amd = require("bsi.git.amd")
 local git_tree = require("bsi.ui.git_tree")
 local branch_diff = require("bsi.git.branch")
+local range_diff = require("bsi.git.range")
 local diff_panel = require("bsi.ui.bsi_diff_view_panel")
 
 local function set_win(win, name, value)
@@ -717,7 +719,10 @@ function Tree:_update_winbar()
   end
   local title = self:get_root_path()
   if self.git_view then
-    if self._branch_view and self._branch_label and self._branch_label ~= "" then
+    local review = self._review
+    if type(review) == "table" and review.head_label and review.head_label ~= "" then
+      title = title .. " · " .. review.head_label .. "..." .. (review.base_label or "BASE")
+    elseif self._branch_view and self._branch_label and self._branch_label ~= "" then
       title = title .. " · " .. self._branch_label .. "...WORK"
     else
       title = title .. " · changes"
@@ -974,7 +979,9 @@ function Tree:_load_git_view()
   self._auto_refresh = nil
   self._auto_cursor = nil
   local branch_mode = self._branch_view and true or false
-  if not branch_mode then
+  if branch_mode then
+    self._review = nil
+  else
     self._branch_base = nil
     self._branch_rename = nil
     self._branch_label = nil
@@ -1000,6 +1007,8 @@ function Tree:_load_git_view()
       self._branch_rename = nil
       self._branch_label = nil
       self._branch_repos = nil
+    else
+      self._review = nil
     end
     if not was_git then
       self.git_view = false
@@ -1074,6 +1083,26 @@ function Tree:_load_git_view()
           against = "nested repositories"
         end
         vim.notify("No changes against " .. against, vim.log.levels.INFO)
+      end
+      apply(info.root, info.map, info.numstat or {})
+    end)
+    return
+  end
+  local review = self._review
+  if type(review) == "table" and review.base and review.base ~= "" and review.head and review.head ~= "" then
+    range_diff.fetch(start, review.base, review.head, function(info, reason)
+      if gen ~= self._git_gen then
+        return
+      end
+      if not info then
+        fail(reason or "Failed to diff merge request")
+        return
+      end
+      if self._review then
+        self._review.rename = info.rename
+      end
+      if not auto and not next(info.map) then
+        vim.notify("No changes in " .. (review.head_label or "merge request"), vim.log.levels.INFO)
       end
       apply(info.root, info.map, info.numstat or {})
     end)
@@ -1258,6 +1287,20 @@ function Tree:toggle()
   self:render()
 end
 
+local function is_editor_buf(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return false
+  end
+  local ft = vim.bo[buf].filetype
+  if ft == "Tree" then
+    return false
+  end
+  if ft == "image_nvim" then
+    return true
+  end
+  return vim.bo[buf].buftype == ""
+end
+
 ---@param win integer
 ---@return boolean
 function Tree:_is_editor_win(win)
@@ -1275,11 +1318,7 @@ function Tree:_is_editor_win(win)
   if ok_fix and fix then
     return false
   end
-  local buf = vim.api.nvim_win_get_buf(win)
-  if vim.bo[buf].buftype ~= "" or vim.bo[buf].filetype == "Tree" then
-    return false
-  end
-  return true
+  return is_editor_buf(vim.api.nvim_win_get_buf(win))
 end
 
 ---@return integer|nil
@@ -1323,6 +1362,10 @@ function Tree:_edit_in_editor(path)
     vim.api.nvim_set_current_win(win)
   end
   vim.cmd("edit " .. vim.fn.fnameescape(path))
+  local cur = vim.api.nvim_get_current_win()
+  if cur ~= self.winid then
+    image_view.show(path, cur, vim.api.nvim_get_current_buf())
+  end
 end
 
 function Tree:_bind_git_keys()
@@ -2459,6 +2502,7 @@ local function close_git_tree(t)
   t._branch_rename = nil
   t._branch_label = nil
   t._branch_repos = nil
+  t._review = nil
   if vim.api.nvim_win_is_valid(t.winid) then
     pcall(vim.api.nvim_set_current_win, t.winid)
     set_win(t.winid, "winfixbuf", false)
@@ -2478,6 +2522,7 @@ function M.open_git_view()
   end
   if t then
     t._branch_view = false
+    t._review = nil
     t._git_collapsed = nil
     t:_load_git_view()
     return
@@ -2507,6 +2552,53 @@ function M.open_branch_view()
   created:_load_git_view()
 end
 
+function M.open_mr_review(spec)
+  local missing = type(spec) ~= "table"
+    or not spec.root
+    or spec.root == ""
+    or not spec.base
+    or spec.base == ""
+    or not spec.head
+    or spec.head == ""
+  if missing then
+    vim.notify("Missing merge request range", vim.log.levels.WARN)
+    return
+  end
+  local review = {
+    base = spec.base,
+    head = spec.head,
+    head_label = spec.head_label or "MR",
+    base_label = spec.base_label or "BASE",
+  }
+  local root = vim.fn.resolve(vim.fn.fnamemodify(spec.root, ":p")):gsub("/+$", "")
+  local function arm(tree)
+    tree._branch_view = false
+    tree._branch_base = nil
+    tree._branch_rename = nil
+    tree._branch_label = nil
+    tree._branch_repos = nil
+    tree._review = review
+    tree._git_collapsed = nil
+    tree._git_selected = nil
+    tree._bsi_file = nil
+    tree._bsi_focus_diff = nil
+    tree.root_path = root
+    if tree.bufnr and vim.api.nvim_buf_is_valid(tree.bufnr) then
+      vim.b[tree.bufnr].bsi_tree_root = root
+    end
+    tree:_load_git_view()
+  end
+  local t = M._visible_tree()
+  if t then
+    arm(t)
+    return
+  end
+  local created = M.new({ git_view = true, root = root })
+  created:open()
+  M.the_tree = created
+  arm(created)
+end
+
 --- Compatibility stub: filesystem tree. Git changes open with open_git_view.
 function M.show_in_git_mode()
   if M.the_tree and M.the_tree.winid and vim.api.nvim_win_is_valid(M.the_tree.winid) then
@@ -2520,11 +2612,8 @@ function M.set_opened_buffer(bufnr)
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return
   end
-  if vim.bo[bufnr].buftype ~= "" then
-    return
-  end
   local ft = vim.bo[bufnr].filetype
-  if ft == "Tree" or ft == "GitView" then
+  if ft == "GitView" or not is_editor_buf(bufnr) then
     return
   end
   local name = vim.api.nvim_buf_get_name(bufnr)
@@ -2579,7 +2668,7 @@ function M.setup(opts)
       M.set_opened_buffer(buf)
 
       local path = vim.api.nvim_buf_get_name(buf)
-      if path == "" or vim.bo[buf].buftype ~= "" or vim.bo[buf].filetype == "Tree" then
+      if path == "" or not is_editor_buf(buf) then
         return
       end
 

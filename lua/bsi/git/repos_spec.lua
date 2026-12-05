@@ -208,7 +208,12 @@ describe("bsi.git.repos", function()
       return left:find("gamma", 1, true) and right:find("beta", 1, true) and not right:find("alpha", 1, true)
     end))
     vim.api.nvim_set_current_win(tree._bsi_a)
+    local orig_confirm = vim.fn.confirm
+    vim.fn.confirm = function()
+      return 1
+    end
     panel.discard(tree)
+    vim.fn.confirm = orig_confirm
     assert.is_true(vim.wait(8000, function()
       local lines = vim.fn.readfile(tmp .. "/one/a.txt")
       return lines[1] == "beta"

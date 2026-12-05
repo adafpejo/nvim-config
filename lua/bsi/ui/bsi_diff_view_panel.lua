@@ -1,6 +1,7 @@
 local M = {}
 
 local MARK = "bsi_diff_view_panel"
+local image_view = require("bsi.ui.image")
 
 function M.step(nodes, row, direction, count)
   local files = {}
@@ -385,6 +386,44 @@ local function drop_win(win)
   pcall(vim.api.nvim_win_close, win, true)
 end
 
+local function drop_image_tmp(tree)
+  for _, path in ipairs(tree._bsi_image_tmp or {}) do
+    pcall(vim.fn.delete, path)
+  end
+  tree._bsi_image_tmp = nil
+end
+
+local function image_window_opts(win, on)
+  if not valid_win(win) then
+    return
+  end
+  if on then
+    set_win(win, "number", false)
+    set_win(win, "relativenumber", false)
+    set_win(win, "signcolumn", "no")
+    set_win(win, "cursorline", false)
+    return
+  end
+  for _, name in ipairs({ "number", "relativenumber", "signcolumn", "cursorline" }) do
+    local ok, value = pcall(vim.api.nvim_get_option_value, name, { scope = "global" })
+    if ok then
+      set_win(win, name, value)
+    end
+  end
+end
+
+local function release_images(tree)
+  if not tree or not tree._bsi_image then
+    return
+  end
+  tree._bsi_image = false
+  image_view.clear(tree._bsi_a, tree._bsi_a_buf)
+  image_view.clear(tree._bsi_b, tree._bsi_b_buf)
+  image_window_opts(tree._bsi_a, false)
+  image_window_opts(tree._bsi_b, false)
+  drop_image_tmp(tree)
+end
+
 function M.close(tree)
   if not tree then
     return
@@ -392,6 +431,7 @@ function M.close(tree)
   tree._bsi_gen = (tree._bsi_gen or 0) + 1
   tree._bsi_placed = false
   tree._bsi_editor_cleared = false
+  release_images(tree)
   drop_scroll(tree)
   drop_win(tree._bsi_a)
   drop_win(tree._bsi_b)
@@ -774,6 +814,7 @@ local function clear_branch(tree)
   tree._branch_rename = nil
   tree._branch_label = nil
   tree._branch_repos = nil
+  tree._review = nil
 end
 
 local function find_git_root(abs, stop)
@@ -832,6 +873,10 @@ function M.discard(tree)
   if not tree or not tree.git_view then
     return
   end
+  if tree._review and tree._review.head and tree._review.head ~= "" then
+    vim.notify("Merge request review is read-only", vim.log.levels.WARN)
+    return
+  end
   if tree._branch_view or (tree._branch_base and tree._branch_base ~= "") then
     vim.notify("Branch comparison is read-only", vim.log.levels.WARN)
     return
@@ -845,6 +890,14 @@ function M.discard(tree)
   local abs = vim.fn.resolve(full)
   local root = find_git_root(abs, tree.root_path) or tree.root_path
   local rel = repo_rel(root, abs)
+  local label = rel
+  if label == "" then
+    label = vim.fn.fnamemodify(abs, ":t")
+  end
+  local choice = vim.fn.confirm("Discard changes in " .. label .. "?", "&Yes\n&No", 2)
+  if choice ~= 1 then
+    return
+  end
   if not discard_file(root, abs) then
     vim.notify("Failed to discard " .. rel, vim.log.levels.ERROR)
     return
@@ -1006,6 +1059,167 @@ function M.leave(tree)
   show_saved(tree, buf, path)
 end
 
+local function suffix(path)
+  local ext = path:match("(%.[^%.\\/]+)$")
+  if ext and #ext <= 8 then
+    return ext
+  end
+  return ""
+end
+
+local function remember_tmp(tree, path)
+  if not path or path == "" then
+    return
+  end
+  tree._bsi_image_tmp = tree._bsi_image_tmp or {}
+  tree._bsi_image_tmp[#tree._bsi_image_tmp + 1] = path
+end
+
+local function git_blob_file(root, spec, ext, done)
+  vim.system({ "git", "-C", root, "--no-optional-locks", "cat-file", "blob", spec }, { text = false }, function(obj)
+    vim.schedule(function()
+      if not obj or obj.code ~= 0 or type(obj.stdout) ~= "string" or obj.stdout == "" then
+        done(nil)
+        return
+      end
+      local path = vim.fn.tempname() .. (ext or "")
+      local fd = vim.uv.fs_open(path, "w", 420)
+      if not fd then
+        done(nil)
+        return
+      end
+      vim.uv.fs_write(fd, obj.stdout, 0)
+      vim.uv.fs_close(fd)
+      done(path)
+    end)
+  end)
+end
+
+local function blank_image_buf(buf)
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "" })
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].modified = false
+  vim.bo[buf].filetype = "image_nvim"
+end
+
+local function show_image_side(win, buf, path)
+  image_window_opts(win, true)
+  blank_image_buf(buf)
+  if path and path ~= "" and vim.uv.fs_stat(path) then
+    image_view.place(path, win, buf)
+    return
+  end
+  image_view.clear(win, buf)
+end
+
+local function present_images(tree, gen, rel, left_path, right_path, left_label, right_label)
+  if gen ~= tree._bsi_gen then
+    return
+  end
+  if not side_ok(tree, tree._bsi_a, tree._bsi_a_buf, "a") or not side_ok(tree, tree._bsi_b, tree._bsi_b_buf, "b") then
+    return
+  end
+  tree._bsi_hunks = {}
+  pause_diff(tree._bsi_a)
+  pause_diff(tree._bsi_b)
+  show_image_side(tree._bsi_a, tree._bsi_a_buf, left_path)
+  show_image_side(tree._bsi_b, tree._bsi_b_buf, right_path)
+  paint(tree._bsi_a, " BsiDiffViewPanel  " .. left_label .. "  " .. rel)
+  paint(tree._bsi_b, " BsiDiffViewPanel  " .. right_label .. "  " .. rel)
+  align_change(tree, 1, 1)
+  apply_width(tree)
+  if tree._bsi_focus_diff then
+    tree._bsi_focus_diff = nil
+    if not M.focus_work(tree) then
+      focus_tree(tree)
+    end
+    return
+  end
+  focus_tree(tree)
+end
+
+local function image_request(tree, abs_path, rel)
+  local review = tree._review
+  if type(review) == "table" and review.head and review.head ~= "" and review.base and review.base ~= "" then
+    local old_rel = rel
+    local ren = review.rename
+    if ren and ren[abs_path] and ren[abs_path] ~= "" then
+      old_rel = ren[abs_path]
+    end
+    return { spec = review.head .. ":" .. rel },
+      { spec = review.base .. ":" .. old_rel },
+      review.head_label or "MR",
+      review.base_label or "BASE"
+  end
+  local _, info = branch_hit(tree, abs_path)
+  local base = info and info.base or nil
+  local right_label = info and info.label or nil
+  local ren = info and info.rename or nil
+  if not base or base == "" then
+    base = tree._branch_base
+    right_label = tree._branch_label
+    ren = tree._branch_rename
+  end
+  if type(base) == "string" and base ~= "" then
+    local old_rel = rel
+    if ren and ren[abs_path] and ren[abs_path] ~= "" then
+      old_rel = ren[abs_path]
+    end
+    return { disk = abs_path }, { spec = base .. ":" .. old_rel }, "WORK", right_label or "BASE"
+  end
+  return { disk = abs_path }, { spec = "HEAD:" .. rel }, "WORK", "HEAD"
+end
+
+local function show_image_diff(tree, gen, abs_path, root, rel)
+  local left, right, left_label, right_label = image_request(tree, abs_path, rel)
+  local ext = suffix(abs_path)
+  local pending = 2
+  local left_path, right_path
+  local function finish()
+    pending = pending - 1
+    if pending > 0 then
+      return
+    end
+    present_images(tree, gen, rel, left_path, right_path, left_label, right_label)
+  end
+  local function load(side, assign)
+    if side.disk then
+      if vim.uv.fs_stat(side.disk) then
+        assign(side.disk)
+      else
+        assign(nil)
+      end
+      finish()
+      return
+    end
+    if not side.spec or side.spec == "" then
+      assign(nil)
+      finish()
+      return
+    end
+    git_blob_file(root, side.spec, ext, function(path)
+      if gen ~= tree._bsi_gen then
+        if path then
+          pcall(vim.fn.delete, path)
+        end
+        return
+      end
+      if path then
+        remember_tmp(tree, path)
+      end
+      assign(path)
+      finish()
+    end)
+  end
+  load(left, function(path)
+    left_path = path
+  end)
+  load(right, function(path)
+    right_path = path
+  end)
+end
+
 local function git_blob(root, spec, done)
   vim.system({ "git", "-C", root, "--no-optional-locks", "show", spec }, { text = true }, function(obj)
     vim.schedule(function()
@@ -1025,6 +1239,7 @@ local function present(tree, gen, rel, path, left_text, right_text, left_label, 
   if not side_ok(tree, tree._bsi_a, tree._bsi_a_buf, "a") or not side_ok(tree, tree._bsi_b, tree._bsi_b_buf, "b") then
     return
   end
+  release_images(tree)
   local hunks = diff_indices(right_text, left_text)
   tree._bsi_hunks = hunks
   local right_rows = text_lines(right_text)
@@ -1079,6 +1294,40 @@ function M.show(tree, abs_path)
   local repo_root, info = branch_hit(tree, abs_path)
   local root = repo_root or find_git_root(abs_path, tree.root_path) or tree.root_path
   local rel = repo_rel(root, abs_path)
+  if image_view.is_image(abs_path) then
+    release_images(tree)
+    tree._bsi_image = true
+    show_image_diff(tree, gen, abs_path, root, rel)
+    return
+  end
+  local review = tree._review
+  if type(review) == "table" and review.head and review.head ~= "" and review.base and review.base ~= "" then
+    local old_rel = rel
+    local ren = review.rename
+    if ren and ren[abs_path] and ren[abs_path] ~= "" then
+      old_rel = ren[abs_path]
+    end
+    local left_label = review.head_label or "MR"
+    local right_label = review.base_label or "BASE"
+    local pending = 2
+    local left_text, right_text = "", ""
+    local function finish()
+      pending = pending - 1
+      if pending > 0 then
+        return
+      end
+      present(tree, gen, rel, abs_path, left_text, right_text, left_label, right_label)
+    end
+    git_blob(root, review.head .. ":" .. rel, function(text)
+      left_text = text or ""
+      finish()
+    end)
+    git_blob(root, review.base .. ":" .. old_rel, function(text)
+      right_text = text or ""
+      finish()
+    end)
+    return
+  end
   local base = info and info.base or nil
   local right_label = info and info.label or nil
   local ren = info and info.rename or nil

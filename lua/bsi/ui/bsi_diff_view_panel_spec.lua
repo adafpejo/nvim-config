@@ -49,8 +49,16 @@ describe("bsi.ui.bsi_diff_view_panel", function()
   describe("panel windows", function()
     local tmp
     local tree
+    local orig_confirm
+    local confirm_msg
 
     before_each(function()
+      confirm_msg = nil
+      orig_confirm = vim.fn.confirm
+      vim.fn.confirm = function(msg)
+        confirm_msg = msg
+        return 1
+      end
       tmp = vim.fn.tempname()
       vim.fn.mkdir(tmp, "p")
       git(tmp, { "init" })
@@ -63,6 +71,9 @@ describe("bsi.ui.bsi_diff_view_panel", function()
     end)
 
     after_each(function()
+      if orig_confirm then
+        vim.fn.confirm = orig_confirm
+      end
       if tree then
         panel.close(tree)
         if tree.winid and vim.api.nvim_win_is_valid(tree.winid) then
@@ -77,6 +88,10 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       if tmp then
         vim.fn.delete(tmp, "rf")
         tmp = nil
+      end
+      local ok_image, image_mod = pcall(require, "bsi.ui.image")
+      if ok_image then
+        image_mod._api = nil
       end
       local wins = vim.api.nvim_tabpage_list_wins(0)
       for i, win in ipairs(wins) do
@@ -532,6 +547,7 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       assert.equals("Discard file changes", discard_desc)
       vim.api.nvim_set_current_win(tree._bsi_a)
       vim.cmd("normal d")
+      assert.equals("Discard changes in note.txt?", confirm_msg)
       assert.equals("old", vim.fn.readfile(tree.root_path .. "/note.txt")[1])
       assert.is_true(vim.wait(4000, function()
         return tree._bsi_a == nil and not tree._refreshing
@@ -539,6 +555,25 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       local st = vim.system({ "git", "-C", tmp, "status", "--porcelain" }, { text = true }):wait()
       assert.equals("", (st.stdout or ""):gsub("%s+$", ""))
       assert.is_true(tree.git_view)
+    end)
+
+    it("d keeps the file when discard is declined", function()
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/note.txt")
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "old" and work == "new" and vim.api.nvim_win_is_valid(tree._bsi_a)
+      end))
+      vim.fn.confirm = function(msg)
+        confirm_msg = msg
+        return 2
+      end
+      vim.api.nvim_set_current_win(tree._bsi_a)
+      vim.cmd("normal d")
+      assert.equals("Discard changes in note.txt?", confirm_msg)
+      assert.equals("new", vim.fn.readfile(tree.root_path .. "/note.txt")[1])
+      assert.is_true(vim.api.nvim_win_is_valid(tree._bsi_a))
     end)
 
     it("d in the git tree discards the file under the cursor", function()
@@ -671,6 +706,82 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       assert.equals("DiffAdd", hl(tree._bsi_b, 1))
       assert.equals("DiffAdd", hl(tree._bsi_b, 2))
       assert.equals("", hl(tree._bsi_b, 3))
+    end)
+
+    local function read_all(path)
+      local fd = assert(vim.uv.fs_open(path, "r", 438))
+      local stat = assert(vim.uv.fs_fstat(fd))
+      local data = vim.uv.fs_read(fd, stat.size, 0) or ""
+      vim.uv.fs_close(fd)
+      return data
+    end
+
+    local function stub_image()
+      local image_mod = require("bsi.ui.image")
+      local calls = {}
+      image_mod._api = {
+        get_images = function()
+          return {}
+        end,
+        from_file = function(path, opts)
+          calls[#calls + 1] = { path = path, win = opts.window, buf = opts.buffer }
+          return {
+            render = function() end,
+            clear = function() end,
+          }
+        end,
+      }
+      return calls
+    end
+
+    it("renders a changed image in both diff panes", function()
+      write_file(tmp .. "/pic.png", "OLDIMG")
+      git(tmp, { "add", "pic.png" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "pic" })
+      write_file(tmp .. "/pic.png", "NEWIMG")
+      local calls = stub_image()
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/pic.png")
+      assert.is_true(vim.wait(4000, function()
+        return #calls >= 2 and vim.bo[tree._bsi_a_buf].filetype == "image_nvim"
+      end))
+      assert.equals(tree._bsi_a, calls[1].win)
+      assert.equals(tree._bsi_b, calls[2].win)
+      assert.equals(vim.fn.resolve(tmp .. "/pic.png"), vim.fn.resolve(calls[1].path))
+      assert.equals("NEWIMG", read_all(calls[1].path))
+      assert.equals("OLDIMG", read_all(calls[2].path))
+      assert.is_false(vim.wo[tree._bsi_a].diff)
+      assert.is_false(vim.wo[tree._bsi_b].diff)
+      assert.is_truthy((vim.wo[tree._bsi_a].winbar or ""):find("WORK", 1, true))
+      assert.is_truthy((vim.wo[tree._bsi_b].winbar or ""):find("HEAD", 1, true))
+      assert.equals(tree.winid, vim.api.nvim_get_current_win())
+      local before = #calls
+      panel.show(tree, tree.root_path .. "/note.txt")
+      assert.is_true(vim.wait(4000, function()
+        local head, work = sides()
+        return head == "old" and work == "new" and vim.wo[tree._bsi_a].diff
+      end))
+      assert.equals(before, #calls)
+    end)
+
+    it("renders a deleted image on the HEAD side only", function()
+      write_file(tmp .. "/gone.png", "OLDIMG")
+      git(tmp, { "add", "gone.png" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "gone-pic" })
+      vim.fn.delete(tmp .. "/gone.png")
+      local calls = stub_image()
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/gone.png")
+      assert.is_true(vim.wait(4000, function()
+        return #calls == 1 and vim.bo[tree._bsi_b_buf].filetype == "image_nvim"
+      end))
+      assert.equals(tree._bsi_b, calls[1].win)
+      assert.equals("OLDIMG", read_all(calls[1].path))
+      assert.equals("", vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 0, 1, false)[1])
+      assert.is_false(vim.wo[tree._bsi_a].diff)
+      assert.is_false(vim.wo[tree._bsi_b].diff)
     end)
   end)
 end)

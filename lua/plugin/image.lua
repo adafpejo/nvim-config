@@ -1,0 +1,41 @@
+local patterns = { "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif" }
+
+require("image").setup({
+    backend = "kitty",
+    processor = "magick_cli",
+    integrations = {
+        markdown = {
+            enabled = true,
+            clear_in_insert_mode = true,
+            download_remote_images = true,
+            only_render_image_at_cursor = true,
+            only_render_image_at_cursor_mode = "popup",
+            floating_windows = false,
+            filetypes = { "markdown", "vimwiki" },
+        },
+        asciidoc = { enabled = false },
+        typst = { enabled = false },
+        neorg = { enabled = false },
+        syslang = { enabled = false },
+        html = { enabled = false },
+        css = { enabled = false },
+        org = { enabled = false },
+    },
+    max_width_window_percentage = 100,
+    max_height_window_percentage = 100,
+    window_overlap_clear_enabled = true,
+    window_overlap_clear_ft_ignore = {
+        "cmp_menu",
+        "cmp_docs",
+        "snacks_notif",
+        "scrollview",
+        "scrollview_sign",
+        "blink-cmp-menu",
+        "blink-cmp-documentation",
+        "blink-cmp-signature",
+        "notify",
+    },
+    editor_only_render_when_focused = true,
+    tmux_show_only_in_active_window = true,
+    hijack_file_patterns = patterns,
+})

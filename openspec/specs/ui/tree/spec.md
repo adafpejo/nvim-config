@@ -535,7 +535,7 @@ The system SHALL provide a filesystem-only file tree as a left sidebar. Toggling
 
 ### Requirement: Git changes view lists porcelain paths only
 
-`<leader>eg` SHALL open the tree on git changes and use that tree as the file panel. The listing SHALL be built from `git status` paths, not a filesystem scan. Directories with a single child directory SHALL collapse the same way as the filesystem tree. The first changed file SHALL open in BsiDiffViewPanel as a side-by-side diff in the current tab, without an extra key. The worktree text SHALL be the left pane and HEAD the right pane, opened on the first change. The panes SHALL stay aligned by the corresponding diff lines. `]c` and `[c` SHALL move between changes in that file. `>` and `<` SHALL resize the diff panes while this view is open. Focus SHALL stay in the tree until `l`. `l` SHALL move focus to the worktree pane. `h` in a diff pane SHALL move focus back to the tree. `j` and `k` SHALL move to the next or previous changed file and show that file in the same BsiDiffViewPanel windows. `i` in the git tree or in the diff SHALL close that diff, return the tree to the filesystem listing, reveal that file, and show it as the chosen buffer. `i` in a diff pane SHALL open that buffer in a normal editor window to the right of the tree, at the same cursor column and screen row. That window SHALL use normal editor options and SHALL NOT keep the tree winbar, tree cursor highlight, hidden line numbers, or the tree width. Tree window options SHALL stay on the tree window. A HEAD pane SHALL map the line onto the worktree file. `d` in the git tree or in either diff pane SHALL discard that file's changes. A tracked file SHALL return to HEAD in the index and the worktree. An untracked file SHALL be deleted. The listing SHALL refresh. When another change remains, the diff SHALL show one. When none remain, the diff SHALL close. After the git view closes, `d` SHALL delete again. `q` SHALL close that diff, return the tree to the filesystem listing, and show the buffer that was open before the diff. Pressing `<leader>eg` again SHALL close the tree and those BsiDiffViewPanel windows and SHALL leave the tab open. `<leader>ee` while this view is open SHALL close the panel and the git tree and SHALL show the buffer that was open before the diff. The filesystem toggle SHALL keep listing the filesystem. `D` on a filesystem file SHALL still open that path with Diffview. The legacy git-mode mapping SHALL open or focus the filesystem tree.
+`<leader>eg` SHALL open the tree on git changes and use that tree as the file panel. The listing SHALL be built from `git status` paths, not a filesystem scan. Directories with a single child directory SHALL collapse the same way as the filesystem tree. The first changed file SHALL open in BsiDiffViewPanel as a side-by-side diff in the current tab, without an extra key. The worktree text SHALL be the left pane and HEAD the right pane, opened on the first change. The panes SHALL stay aligned by the corresponding diff lines. `]c` and `[c` SHALL move between changes in that file. `>` and `<` SHALL resize the diff panes while this view is open. Focus SHALL stay in the tree until `l`. `l` SHALL move focus to the worktree pane. `h` in a diff pane SHALL move focus back to the tree. `j` and `k` SHALL move to the next or previous changed file and show that file in the same BsiDiffViewPanel windows. `i` in the git tree or in the diff SHALL close that diff, return the tree to the filesystem listing, reveal that file, and show it as the chosen buffer. `i` in a diff pane SHALL open that buffer in a normal editor window to the right of the tree, at the same cursor column and screen row. That window SHALL use normal editor options and SHALL NOT keep the tree winbar, tree cursor highlight, hidden line numbers, or the tree width. Tree window options SHALL stay on the tree window. A HEAD pane SHALL map the line onto the worktree file. `d` in the git tree or in either diff pane SHALL ask `Discard changes in <name>?` with Yes and No, defaulting to No. Yes SHALL discard that file's changes. No SHALL leave the file unchanged. A tracked file SHALL return to HEAD in the index and the worktree. An untracked file SHALL be deleted. The listing SHALL refresh. When another change remains, the diff SHALL show one. When none remain, the diff SHALL close. After the git view closes, `d` SHALL delete again. `q` SHALL close that diff, return the tree to the filesystem listing, and show the buffer that was open before the diff. Pressing `<leader>eg` again SHALL close the tree and those BsiDiffViewPanel windows and SHALL leave the tab open. `<leader>ee` while this view is open SHALL close the panel and the git tree and SHALL show the buffer that was open before the diff. The filesystem toggle SHALL keep listing the filesystem. `D` on a filesystem file SHALL still open that path with Diffview. The legacy git-mode mapping SHALL open or focus the filesystem tree.
 
 #### Scenario: Open git changes
 
@@ -547,21 +547,27 @@ The system SHALL provide a filesystem-only file tree as a left sidebar. Toggling
 - **AND** `]c` and `[c` move between changes, and `>` and `<` resize the diff panes
 - **AND** `i` closes the diff, lists the filesystem in the tree, and shows that file as the chosen buffer
 - **AND** `i` in a diff pane opens the buffer at that cursor position
-- **AND** `d` discards that file's changes and updates the listing
+- **AND** `d` asks before discarding, and Yes discards that file's changes and updates the listing
 - **AND** `q` closes the diff, lists the filesystem in the tree, and shows the previous buffer
 - **AND** `<leader>ee` closes the diff and the git tree and shows the previous buffer
 
 #### Scenario: Discard a tracked change
 
 - **WHEN** the diff shows a modified tracked file
-- **AND** the user presses `d` in the diff
+- **AND** the user presses `d` in the diff and confirms
 - **THEN** the file matches HEAD in the index and the worktree
 - **AND** the diff closes when no other changes remain
+
+#### Scenario: Decline discard
+
+- **WHEN** the diff shows a modified tracked file
+- **AND** the user presses `d` and declines
+- **THEN** the file is unchanged
 
 #### Scenario: Discard an untracked file
 
 - **WHEN** the diff shows an untracked file and another change remains
-- **AND** the user presses `d` in the diff
+- **AND** the user presses `d` in the diff and confirms
 - **THEN** the untracked file is deleted
 - **AND** the diff shows a remaining change
 
@@ -636,6 +642,41 @@ The tree buffer SHALL be a scratch non-file buffer. The tree window SHALL keep t
 - **AND** the user presses Enter
 - **THEN** that file is opened in an editor window
 - **AND** the tree window still shows the tree
+
+### Requirement: Image files render in the editor buffer
+
+Opening an image file from the tree SHALL place it in an editor window and render it in that buffer. The tree window SHALL keep the tree. That image window SHALL stay an editor window, so the next file opened from the tree replaces the image there.
+
+#### Scenario: Enter on an image
+
+- **WHEN** the cursor is on an image file in the tree
+- **AND** the user presses Enter
+- **THEN** the image opens in an editor window
+- **AND** that buffer is rendered as an image
+- **AND** the tree window still shows the tree
+
+#### Scenario: Next file reuses the image window
+
+- **WHEN** an image is open in the editor window beside the tree
+- **AND** the user opens another file from the tree
+- **THEN** that file replaces the image in the same editor window
+
+### Requirement: Image changes render in BsiDiffViewPanel
+
+When the file shown in BsiDiffViewPanel is an image, the panes SHALL render that image instead of a binary-file notice. The worktree pane SHALL render the file on disk when it exists. The other pane SHALL render the blob for that revision when it exists. A missing side SHALL stay empty. The panes SHALL not stay in diff mode while an image is shown. Showing a text file again SHALL restore the text diff.
+
+#### Scenario: Changed image
+
+- **WHEN** a changed image is shown in BsiDiffViewPanel
+- **THEN** the worktree pane renders the file on disk
+- **AND** the other pane renders that revision's blob
+- **AND** the panes are not in diff mode
+
+#### Scenario: Text file after an image
+
+- **WHEN** an image is shown in BsiDiffViewPanel
+- **AND** a text file is shown next
+- **THEN** the panes show the text diff again
 
 ### Requirement: Current file is revealed and highlighted
 
@@ -770,3 +811,15 @@ While the tree is focused, in normal mode: `Y` SHALL yank the path relative to t
 - **WHEN** the window width is 30
 - **AND** the user presses `<`
 - **THEN** the window width is 30
+
+### Requirement: Merge request review is a commit range
+
+A merge request review SHALL list `git diff` paths between the merge-base and the merge request head. BsiDiffViewPanel SHALL show the merge request blob on the left and the merge-base blob on the right. The left label SHALL be the merge request id and the right label SHALL be the target branch. `d` SHALL leave the file unchanged and SHALL report that the review is read-only. `<leader>eg` and `<leader>egb` SHALL keep their own comparisons. Refresh SHALL diff those same commits again.
+
+#### Scenario: Review a merge request
+
+- **WHEN** a merge request review opens for two commits
+- **AND** the worktree copy of a listed file differs from the merge request head
+- **THEN** the tree lists the commit range
+- **AND** the diff shows the merge request blob on the left and the merge-base blob on the right
+- **AND** `d` does not change the file
