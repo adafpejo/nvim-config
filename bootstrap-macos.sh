@@ -17,6 +17,75 @@ MARK_END="# <<< nvim-config <<<"
 
 log() { printf '\n== %s\n' "$*"; }
 
+# Latest stable Xcode for this OS. 27.3 was still a release candidate.
+XCODE_VERSION="27.2"
+XCODE_APP_STORE_ID="497799835"
+
+ios_xcode_app() {
+  if [[ -d /Applications/Xcode.app ]]; then
+    printf '%s\n' /Applications/Xcode.app
+    return
+  fi
+  find /Applications -maxdepth 1 -type d -name 'Xcode-*.app' 2>/dev/null | sort -V | tail -1
+}
+
+setup_ios() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    return 0
+  fi
+
+  log "iOS development"
+  local app
+  app="$(ios_xcode_app || true)"
+
+  # mas 7 installs free apps with `mas get`, and that needs an admin password.
+  if [[ -z "$app" ]] && command -v mas >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    echo "Installing Xcode ${XCODE_VERSION} from the App Store."
+    sudo mas get "$XCODE_APP_STORE_ID" || true
+    app="$(ios_xcode_app || true)"
+  fi
+
+  if [[ -z "$app" ]] && [[ -n "${XCODES_USERNAME:-}" ]] && [[ -n "${XCODES_PASSWORD:-}" ]]; then
+    echo "Installing Xcode ${XCODE_VERSION} with xcodes."
+    xcodes install "$XCODE_VERSION" --select --experimental-unxip
+    app="$(ios_xcode_app || true)"
+  fi
+
+  if [[ -z "$app" ]]; then
+    echo "Xcode is not installed. CocoaPods, fastlane, SwiftFormat, and ios-deploy are ready."
+    echo "SwiftLint installs after Xcode is selected."
+    echo "Apple requires an App Store sign-in and your Mac password."
+    echo "  sudo mas get ${XCODE_APP_STORE_ID}"
+    echo "Or, with an Apple ID:"
+    echo "  xcodes install ${XCODE_VERSION} --select"
+    echo "Then run: mise run setup"
+    return 0
+  fi
+
+  if ! sudo -n true 2>/dev/null; then
+    echo "Xcode is at ${app}. This shell cannot enter your Mac password."
+    echo "  sudo xcode-select -s ${app}"
+    echo "  sudo xcodebuild -license accept"
+    echo "  sudo xcodebuild -runFirstLaunch"
+    echo "  xcodebuild -downloadPlatform iOS"
+    echo "Then run: mise run setup"
+    return 0
+  fi
+
+  sudo xcode-select -s "$app"
+  sudo xcodebuild -license accept
+  sudo xcodebuild -runFirstLaunch
+  # The iOS SDK can be present while the simulator runtime is still missing.
+  if ! xcrun simctl list runtimes 2>/dev/null | grep -q 'iOS'; then
+    xcodebuild -downloadPlatform iOS
+  fi
+  # SwiftLint's formula refuses to install until a full Xcode.app is selected.
+  if ! command -v swiftlint >/dev/null 2>&1; then
+    brew install swiftlint
+  fi
+  xcodebuild -version
+}
+
 if [[ ! -d "$CONFIG" ]] || [[ "$ROOT" != "$(cd "$CONFIG" && pwd -P)" ]]; then
   echo "This repo has to live at ${CONFIG}."
   echo "  git clone git@github.com:adafpejo/nvim-config.git ${CONFIG}"
@@ -57,6 +126,8 @@ brew update
 
 log "Installing and upgrading Brewfile packages"
 brew bundle --file "${ROOT}/Brewfile" --upgrade
+
+setup_ios
 
 log "mise"
 mkdir -p "${HOME}/.config/mise/conf.d"
@@ -113,7 +184,7 @@ case "$lua_ver" in
     ;;
 esac
 
-for tool in go node php cargo tree-sitter; do
+for tool in go node pnpm php cargo tree-sitter; do
   if ! mise which "$tool" >/dev/null 2>&1; then
     echo "mise did not install ${tool}."
     exit 1
@@ -134,4 +205,7 @@ Not installed on purpose (add them yourself when you need them):
   deno, yt-dlp          getsong / getsubs
   Ghostty or Kitty      image previews inside nvim
   gcloud, kubectl, helm, terraform, docker, a JDK
+
+iOS: Xcode ${XCODE_VERSION}, CocoaPods, fastlane, SwiftLint, SwiftFormat.
+Signing certificates stay in your Apple ID; this setup does not create them.
 EOF

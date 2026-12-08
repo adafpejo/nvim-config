@@ -1,10 +1,13 @@
 # Toolchain for this Neovim setup. bootstrap-macos.sh links this file into
 # ~/.config/mise/conf.d so these versions are the default on the machine.
 # Re-run bootstrap to install missing tools and upgrade them.
+# On macOS the same setup also installs the iOS toolchain (Xcode, CocoaPods,
+# fastlane, SwiftLint, SwiftFormat). Xcode stays at the current stable release.
 
 [tools]
 go = "1"
 node = "lts"
+pnpm = "latest"
 php = "8"
 lua = "5.4"
 rust = "stable"

@@ -20,3 +20,14 @@ brew "k9s"
 brew "mpv"
 brew "terminal-notifier"
 brew "gh"
+
+# iOS development. Xcode itself is installed by bootstrap-macos.sh
+# (App Store via mas, or xcodes when an Apple ID is required).
+brew "mas"
+brew "xcodes"
+brew "aria2"
+brew "cocoapods"
+brew "fastlane"
+brew "swiftformat"
+brew "xcbeautify"
+brew "ios-deploy"

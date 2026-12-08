@@ -38,6 +38,8 @@ source "$HOME/.config/nvim/host/zsh/zsh.zsh"
 
 Tests: `mise run test` from any directory. Tool versions are in `mise.toml`.
 
+On a Mac, the same setup installs the iOS toolchain: Xcode (stable 27.2), CocoaPods, fastlane, SwiftLint, SwiftFormat, xcbeautify, and ios-deploy. Xcode is downloaded from the App Store when that account is already signed in. Otherwise run `xcodes install 27.2 --select` with your Apple ID, then `mise run setup` again so the license and iOS simulator are finished.
+
 ## Commands
 
 | Command | Role |
