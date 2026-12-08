@@ -3,7 +3,7 @@
 Shell config and small CLI tools that live with the Neovim repo so one clone sets up a Mac.
 
 **Location:** `~/.config/nvim/host`  
-**Setup:** `~/.config/nvim/bootstrap-macos.sh` (safe to run again; it upgrades what is already installed)
+**Setup:** `mise run setup`, or `~/.config/nvim/bootstrap-macos.sh` the first time mise is not installed yet. Both are safe to run again.
 
 ---
 
@@ -31,10 +31,12 @@ Bootstrap writes this block into `~/.zshrc` and replaces it on every run:
 ```zsh
 # >>> nvim-config >>>
 export PATH="$HOME/.config/nvim/host/bin:$PATH"
-[ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
+eval "$(mise activate zsh)"
 source "$HOME/.config/nvim/host/zsh/zsh.zsh"
 # <<< nvim-config <<<
 ```
+
+Tests: `mise run test` from any directory. Tool versions are in `mise.toml`.
 
 ## Commands
 

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Install or refresh the macOS side of this repo.
-# Safe to run again: upgrades Brewfile packages, updates Rust, and rewrites
-# the marked block in ~/.zshrc. Does not remove packages that are not in the Brewfile.
+# Safe to run again: upgrades Brewfile packages, installs and upgrades the
+# mise tools in mise.toml, and rewrites the marked block in ~/.zshrc.
+# Does not remove packages that are not in the Brewfile.
 set -euo pipefail
 
 export NONINTERACTIVE=1
 export HOMEBREW_NO_ANALYTICS=1
 export HOMEBREW_NO_ENV_HINTS=1
+export MISE_YES=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 CONFIG="${HOME}/.config/nvim"
@@ -56,15 +58,14 @@ brew update
 log "Installing and upgrading Brewfile packages"
 brew bundle --file "${ROOT}/Brewfile" --upgrade
 
-log "Rustup"
-if [[ -x "${HOME}/.cargo/bin/rustup" ]]; then
-  "${HOME}/.cargo/bin/rustup" self update || true
-  "${HOME}/.cargo/bin/rustup" update stable
-  "${HOME}/.cargo/bin/rustup" component add rustfmt clippy
-else
-  curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | \
-    sh -s -- -y --no-modify-path --default-toolchain stable --profile default
-fi
+log "mise"
+mkdir -p "${HOME}/.config/mise/conf.d"
+ln -sfn "${ROOT}/mise.toml" "${HOME}/.config/mise/conf.d/nvim.toml"
+mise trust -y "${ROOT}/mise.toml" >/dev/null
+export HOMEBREW_PREFIX="$(brew --prefix)"
+eval "$(mise activate bash)"
+mise install -y
+mise upgrade -y
 
 log "Shell helpers"
 chmod +x "${ROOT}/host/bin/"*
@@ -78,7 +79,7 @@ file = pathlib.Path(path)
 text = file.read_text() if file.exists() else ""
 block = """{begin}
 export PATH="$HOME/.config/nvim/host/bin:$PATH"
-[ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
+eval "$(mise activate zsh)"
 source "$HOME/.config/nvim/host/zsh/zsh.zsh"
 {end}""".format(begin=begin, end=end)
 if begin in text and end in text:
@@ -102,30 +103,35 @@ if [[ "$major" -lt 0 ]] || { [[ "$major" -eq 0 ]] && [[ "$minor" -lt 11 ]]; }; t
   exit 1
 fi
 
-lua54=""
-for candidate in /opt/homebrew/opt/lua@5.4/bin/lua5.4 /usr/local/opt/lua@5.4/bin/lua5.4; do
-  if [[ -x "$candidate" ]]; then
-    lua54="$candidate"
-    break
+lua_bin="$(mise which lua)"
+lua_ver="$("$lua_bin" -v 2>&1 || true)"
+case "$lua_ver" in
+  *5.4*) ;;
+  *)
+    echo "mise lua is ${lua_ver}, and luacheck needs Lua 5.4."
+    exit 1
+    ;;
+esac
+
+for tool in go node php cargo tree-sitter; do
+  if ! mise which "$tool" >/dev/null 2>&1; then
+    echo "mise did not install ${tool}."
+    exit 1
   fi
 done
-if [[ -z "$lua54" ]]; then
-  echo "lua5.4 is not at the Homebrew keg path this config checks."
-  exit 1
-fi
 
 cat <<EOF
 
 Ready.
   Neovim ${nvim_ver}
-  lua5.4 ${lua54}
-  cargo  ${HOME}/.cargo/bin
+  $(mise ls --current)
 
 Open a new terminal so ~/.zshrc is picked up.
+Run tests with: mise run test
 The first nvim launch installs Mason language tools and needs the network.
 
 Not installed on purpose (add them yourself when you need them):
   deno, yt-dlp          getsong / getsubs
   Ghostty or Kitty      image previews inside nvim
-  gcloud, kubectl, helm, terraform, docker, mise, a JDK
+  gcloud, kubectl, helm, terraform, docker, a JDK
 EOF

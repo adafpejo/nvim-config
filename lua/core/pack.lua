@@ -13,9 +13,15 @@ vim.api.nvim_create_autocmd("PackChanged", {
         if data.kind ~= "install" and data.kind ~= "update" then
             return
         end
-        local cargo_bin = vim.fn.expand("~/.cargo/bin")
         local env = vim.fn.environ()
-        env.PATH = cargo_bin .. ":" .. (env.PATH or "")
+        local mise_shims = vim.fn.expand("~/.local/share/mise/shims")
+        local cargo_bin = vim.fn.expand("~/.cargo/bin")
+        if vim.fn.isdirectory(cargo_bin) == 1 then
+            env.PATH = cargo_bin .. ":" .. (env.PATH or "")
+        end
+        if vim.fn.isdirectory(mise_shims) == 1 then
+            env.PATH = mise_shims .. ":" .. (env.PATH or "")
+        end
         local result = vim.system({ "sh", "install.sh", "1" }, {
             cwd = data.path,
             env = env,

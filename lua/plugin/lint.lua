@@ -23,17 +23,19 @@ elseif args[1] ~= "tool" then
 end
 
 local luacheck = lint.linters.luacheck
-local lua54
-for _, path in ipairs({
-  "/opt/homebrew/opt/lua@5.4/bin/lua5.4",
-  "/usr/local/opt/lua@5.4/bin/lua5.4",
-  "lua5.4",
-}) do
-  if vim.fn.executable(path) == 1 then
-    lua54 = path
-    break
+
+local function lua54_bin()
+  for _, name in ipairs({ "lua", "lua5.4" }) do
+    if vim.fn.executable(name) == 1 then
+      local version = vim.fn.system({ name, "-v" })
+      if vim.v.shell_error == 0 and version:find("5%.4", 1, false) then
+        return vim.fn.exepath(name)
+      end
+    end
   end
 end
+
+local lua54 = lua54_bin()
 
 local luacheck_root = vim.fn.stdpath("data") .. "/mason/packages/luacheck"
 local luacheck_entry = luacheck_root .. "/lib/luarocks/rocks-5.4/luacheck/1.1.0-1/bin/luacheck"

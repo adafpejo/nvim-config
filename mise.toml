@@ -1,0 +1,24 @@
+# Toolchain for this Neovim setup. bootstrap-macos.sh links this file into
+# ~/.config/mise/conf.d so these versions are the default on the machine.
+# Re-run bootstrap to install missing tools and upgrade them.
+
+[tools]
+go = "1"
+node = "lts"
+php = "8"
+lua = "5.4"
+rust = "stable"
+tree-sitter = "0.27"
+
+[tasks.setup]
+description = "Install and upgrade the macOS toolchain"
+dir = "{{env.HOME}}/.config/nvim"
+run = "./bootstrap-macos.sh"
+
+[tasks.test]
+description = "Run headless Neovim tests"
+dir = "{{env.HOME}}/.config/nvim"
+run = """
+nvim --noplugins --headless -u ./tests/minimal_init.vim -c "PlenaryBustedDirectory lua/bsi/ {minimal_init = './tests/minimal_init.vim', sequential = true}" -c "qa"
+nvim --noplugins --headless -u ./tests/minimal_init.vim -c "PlenaryBustedDirectory tests/ {minimal_init = './tests/minimal_init.vim', sequential = true}" -c "qa"
+"""
