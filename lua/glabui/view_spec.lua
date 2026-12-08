@@ -98,6 +98,7 @@ describe("glabui.view", function()
             },
           },
         },
+        draft = "Ship the parser.",
         jobs_for = 9,
         jobs = {
           { id = 1, name = "rspec", stage = "test", status = "running", duration = 4 },
@@ -135,6 +136,12 @@ describe("glabui.view", function()
     assert.is_truthy(body_text:find("• one", 1, true))
     local section_at = line_with(built.content, "summary")
     assert.is_true(groups_on(built.content, section_at - 1).GlabUIHeader)
+    local file_at = line_with(built.content, "!42/summary.md")
+    assert.equals("  !42/summary.md", built.content.lines[file_at])
+    assert.is_true(groups_on(built.content, file_at - 1).GlabUIHeader)
+    local comment_at = line_with(built.content, "!42/comment.md")
+    assert.equals("  !42/comment.md", built.content.lines[comment_at])
+    assert.is_falsy(body_text:find("Ship the parser.", 1, true))
     local summary_at = line_with(built.content, "Summary")
     assert.is_true(groups_on(built.content, summary_at - 1).GlabUIHeader)
     local reviewer_at = line_with(built.content, "@cam")
@@ -168,6 +175,34 @@ describe("glabui.view", function()
       { id = 4, name = "package", stage = "build", status = "failed", failure_reason = "script_failure" },
     }
     local detail = view.build(state, 40, 30, 80, 80)
+    state.focus = "body"
+    state.detail.section = "notes"
+    state.detail.note_at = 1
+    state.detail.comments.items = {
+      {
+        id = 5,
+        author = "ann",
+        at = "2026-02-01T15:04:00Z",
+        text = "please **fix** the edge",
+        resolvable = true,
+        resolved = false,
+      },
+      {
+        id = 6,
+        author = "bob",
+        at = "2026-02-02T09:00:00Z",
+        text = "second note",
+      },
+    }
+    local notes = view.build(state, 40, 30, 80, 40)
+    local note_text = table.concat(notes.content.lines, "\n")
+    assert.is_truthy(note_text:find("please fix", 1, true))
+    assert.is_truthy(note_text:find("1/2", 1, true))
+    assert.is_truthy(note_text:find("unresolved", 1, true))
+    assert.is_falsy(note_text:find("second note", 1, true))
+    assert.is_falsy(note_text:find("pipelines", 1, true))
+    assert.is_truthy(notes.content.lines[notes.content.cursor]:find("ann", 1, true))
+
     assert.is_truthy(detail.content.lines[detail.content.cursor]:find("#8", 1, true))
     assert.is_true(groups_on(detail.content, detail.content.cursor - 1).GlabUISelect)
     assert.is_truthy(table.concat(detail.content.lines, "\n"):find("package", 1, true))

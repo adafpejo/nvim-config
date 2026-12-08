@@ -61,6 +61,14 @@ function M.notes_path(project, iid)
   return M.mr_path(project, iid) .. "/notes"
 end
 
+function M.note_path(project, iid, note_id)
+  return M.notes_path(project, iid) .. "/" .. tostring(note_id)
+end
+
+function M.user_path()
+  return "/user"
+end
+
 function M.token_from_env()
   local token = os.getenv("GITLAB_API_TOKEN")
     or os.getenv("GITLAB_TOKEN")
@@ -369,6 +377,25 @@ function M.parse_note(body)
     text = text,
     at = text_field(data.created_at),
   }
+end
+
+function M.parse_user(body)
+  local data, err = decode_json(body)
+  if not data then
+    return nil, err
+  end
+  local message = api_message(data)
+  if message then
+    return nil, message
+  end
+  local name = text_field(data.username)
+  if name == "" then
+    name = text_field(data.name)
+  end
+  if name == "" then
+    return nil, "Bad GitLab response"
+  end
+  return name
 end
 
 function M.parse_mr(body)
@@ -901,6 +928,7 @@ function M.summarize_discussions(body)
           end
           if body ~= "" then
             items[#items + 1] = {
+              id = note.id,
               author = author,
               text = body,
               at = at,

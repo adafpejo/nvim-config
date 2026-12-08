@@ -27,7 +27,13 @@ Show open GitLab merge requests inside Neovim and review one of them in BsiDiffV
 
 ### Requirement: The content view shows the merge request
 
-Enter or `l` on a merge request SHALL load that request in the content view and focus it. The content SHALL show the author, source and target branches, when the merge request was opened and last updated, the reviewers, the description, the comments, and the latest pipelines. Each pipeline SHALL show whether it came from a branch or a merge request, its ref, its short sha, and when it was created. A merged-results pipeline SHALL be labeled merged results, and a merge-train pipeline SHALL be labeled merge train. Duration, the user who ran it, coverage, and a pipeline name SHALL be shown when GitLab sends them. A reviewer who approved SHALL be marked approved. The description SHALL be shown under a summary section and rendered from markdown: headings, lists, quotes, fenced code, and links as text. An empty description SHALL say that there is none. Comments SHALL count notes that are not system notes and unresolved resolvable discussions, and SHALL show each non-system note on the first page as an indented sub-item of the comments section, with its author, time, and markdown body highlighted. A full page of discussions SHALL say that it is the first page. The content SHALL open on the description. `j` and `k` SHALL move the pipeline selection. `h` SHALL step back from the log to the jobs, from the jobs to the pipelines, and from the pipelines to the sidebar.
+Enter or `l` on a merge request SHALL load that request in the content view and focus it. `o` SHALL open the selected merge request's `web_url` in the browser through `bsi.system.open_url`. When the content view is focused, `o` SHALL open the merge request shown there. An empty `web_url` SHALL NOT be opened. The content SHALL show the author, source and target branches, when the merge request was opened and last updated, the reviewers, the description, the comments, and the latest pipelines. Each pipeline SHALL show whether it came from a branch or a merge request, its ref, its short sha, and when it was created. A merged-results pipeline SHALL be labeled merged results, and a merge-train pipeline SHALL be labeled merge train. Duration, the user who ran it, coverage, and a pipeline name SHALL be shown when GitLab sends them. A reviewer who approved SHALL be marked approved. The description SHALL be shown under a summary section and rendered from markdown: headings, lists, quotes, fenced code, and links as text. An empty description SHALL say that there is none. Comments SHALL count notes that are not system notes and unresolved resolvable discussions, and SHALL show each non-system note on the first page as an indented sub-item of the comments section, with its author, time, and markdown body highlighted. A full page of discussions SHALL say that it is the first page. The content SHALL open on the description. `j` and `k` SHALL move the pipeline selection. `h` SHALL step back from the log to the jobs, from the jobs to the pipelines, and from the pipelines to the sidebar.
+
+#### Scenario: Open the merge request in the browser
+
+- **WHEN** the user presses `o` on a selected merge request
+- **THEN** that merge request's `web_url` opens in the browser
+- **AND** the modal stays open
 
 #### Scenario: Read the merge request page
 
@@ -39,7 +45,7 @@ Enter or `l` on a merge request SHALL load that request in the content view and 
 
 ### Requirement: Comments can be posted and read
 
-`c` SHALL open a comment buffer for the merge request in the content view, or for the selected merge request when the sidebar is focused. `<C-s>` SHALL post that text as a note through `bsi.git.gitlab`. An empty comment SHALL NOT be posted. Esc or `q` SHALL cancel the comment and return to the merge request. After a successful post, the content view SHALL show that note and place the cursor on it. `n` SHALL focus the notes. `j` and `k` SHALL then move between notes. `h` SHALL return to the merge request page. The client MUST NOT write the token into the buffer.
+`c` SHALL open a comment buffer for the merge request in the content view, or for the selected merge request when the sidebar is focused. `<C-s>` SHALL post that text as a note through `bsi.git.gitlab`. An empty comment SHALL NOT be posted. Esc or `q` SHALL cancel the comment and return to the merge request. After a successful post, the content view SHALL show that note and place the cursor on it. `n` SHALL focus one comment at a time. `j` and `k` SHALL scroll that comment when it is longer than the window, and SHALL move to the next or previous comment when the comment fits or the edge of it is reached. `e` SHALL edit that same comment when its author is the current user from `GET /user`, and `<C-s>` SHALL send the text with `PUT`. An empty edit SHALL NOT be sent. A comment by someone else SHALL NOT be edited. `h` SHALL return to the merge request page. The client MUST NOT write the token into the buffer.
 
 #### Scenario: Post a comment
 
@@ -47,11 +53,25 @@ Enter or `l` on a merge request SHALL load that request in the content view and 
 - **THEN** the note is sent to GitLab
 - **AND** the content view shows that comment
 
+#### Scenario: Post a comment from the comment file
+
+- **WHEN** the user opens `!<iid>/comment.md`, writes a comment, and writes the buffer
+- **THEN** the note is sent to GitLab
+- **AND** an empty comment is not sent
+
 #### Scenario: Read comments
 
 - **WHEN** the user presses `n` on an open merge request
-- **THEN** the cursor is on a comment
+- **THEN** the content view shows that one comment
+- **AND** `j` and `k` read a long comment and then move to the next or previous comment
 - **AND** `h` returns to the merge request page
+
+#### Scenario: Edit your own comment
+
+- **WHEN** the user presses `e` on a comment they wrote
+- **THEN** that comment's text can be edited
+- **AND** writing it updates the note
+- **AND** a comment by someone else is left unchanged
 
 ### Requirement: The content view lists jobs for the selected pipeline
 
@@ -101,3 +121,36 @@ Enter on a focused job SHALL show that job's trace from `bsi.git.gitlab`. ANSI s
 - **AND** the diff shows the merge request blob on the left and the merge-base blob on the right
 - **AND** a dirty worktree copy of that file is not the left pane
 - **AND** `d` in the diff does not change the file
+
+### Requirement: s keeps a local summary until Update is applied
+
+`s` SHALL prepare a local copy of the description for the selected merge request, or for the opened one when the content view is focused. When `bsi.config.glabui_summary_cmd` is set, the diff from `bsi.git.range` between the merge-base and the merge request head SHALL be that command's stdin, and the command's stdout SHALL be the local copy. When the diff is longer than `bsi.config.glabui_summary_chars`, the stdin SHALL be shortened to that many characters. Source patches that fit SHALL be kept. Lockfiles, vendored trees, minified files, and patches that do not fit SHALL be listed as omitted. A diff that already fits SHALL be sent unchanged. When no command is set, the local copy SHALL be the current description. An existing local copy for that merge request SHALL be shown again and the command SHALL NOT run, unless the last run failed. `S` SHALL run the command again and replace that local copy. The modal SHALL stay open and SHALL show `!<iid>/summary.md` and `!<iid>/comment.md` as file rows, without the local copy's text. `k` from the merge request page SHALL focus the summary file. `k` from the first pipeline SHALL focus the comment file. `j` and `k` SHALL move between those files, and `h` SHALL return to the merge request page. A failed command SHALL show its error on the summary row. `l` or Enter SHALL open the selected file. `e` SHALL open the summary file, or the comment file when that row is selected. The comment file SHALL open as an empty markdown buffer. `<C-s>` or `:w` on it SHALL post the text as a note. An empty comment SHALL NOT be posted. Opening the summary file SHALL NOT run the command again. `<leader>gS` SHALL open the latest of those buffers. GitLab SHALL stay unchanged until that copy is updated. `<C-s>` or `:w` on the local copy SHALL open a transaction review of the description change and SHALL NOT send it. `<C-s>` or `:w` on that review SHALL send the reviewed text with `PUT` through `bsi.git.gitlab`. A review with no difference SHALL NOT be sent. If the local copy changes after the review is opened, `<C-s>` SHALL refresh the review and SHALL NOT send. `q` on the review SHALL return to the local copy. `s` during a comment draft SHALL leave that draft in place. The token MUST NOT be written into either buffer.
+
+#### Scenario: Review the summary, then update the merge request
+
+- **WHEN** the user presses `s` and a summary command is set
+- **THEN** the command receives the merge request diff
+- **AND** the summary section shows `!<iid>/summary.md` without that text
+- **AND** the modal stays open
+- **AND** GitLab is unchanged
+- **WHEN** the user presses `e`
+- **THEN** the local copy opens as a markdown buffer
+- **WHEN** the user presses `<C-s>`
+- **THEN** a transaction review shows the description change
+- **AND** GitLab is unchanged
+- **WHEN** the user presses `<C-s>` or `:w` on that review
+- **THEN** the reviewed description is sent to GitLab
+
+#### Scenario: A diff longer than the model limit is shortened
+
+- **WHEN** the merge request diff is longer than `bsi.config.glabui_summary_chars`
+- **THEN** the command receives at most that many characters
+- **AND** a source patch that fits is still in the diff
+- **AND** a path that does not fit is marked omitted
+
+#### Scenario: No difference is not sent
+
+- **WHEN** the local copy matches the current description
+- **AND** the user updates it
+- **THEN** the review says there are no changes
+- **AND** GitLab is unchanged

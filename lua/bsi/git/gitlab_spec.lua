@@ -110,6 +110,7 @@ describe("bsi.git.gitlab", function()
         notes = {
           {
             system = false,
+            id = 11,
             body = "lgtm",
             resolvable = false,
             author = { username = "cam" },
@@ -127,6 +128,7 @@ describe("bsi.git.gitlab", function()
     assert.is_false(summary.truncated)
     assert.equals(3, #summary.items)
     assert.equals("cam", summary.items[1].author)
+    assert.equals(11, summary.items[1].id)
     assert.equals("lgtm", summary.items[1].text)
     assert.equals("ann", summary.items[2].author)
     assert.equals("please fix", summary.items[2].text)

@@ -256,7 +256,8 @@ local function build_side(state, width, height)
     add(state.error, { { col = 0, end_col = -1, group = "GlabUIFail" } })
   end
   if #block.lines < height then
-    add("j/k move   l open   d review   q close", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    add("j/k move   o browser   l open", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    add("d review   q close", { { col = 0, end_col = -1, group = "GlabUIDim" } })
   end
   return finish(block, cursor)
 end
@@ -521,6 +522,56 @@ local function build_content(state, width, height)
   end
 
   local section = detail.section or "pipes"
+  if section == "notes" then
+    local comments = detail.comments or {}
+    local thread = comments.items
+    if type(thread) ~= "table" or #thread == 0 then
+      thread = comments.snippets or {}
+    end
+    local note_at = detail.note_at or 1
+    if note_at < 1 then
+      note_at = 1
+    end
+    if #thread > 0 and note_at > #thread then
+      note_at = #thread
+    end
+    local note = thread[note_at] or {}
+    local label = "comment"
+    if #thread > 0 then
+      label = string.format("comment  %d/%d", note_at, #thread)
+    end
+    add(label, { { col = 0, end_col = -1, group = "GlabUIHeader" } })
+    local meta = note.author or ""
+    local at = short_time(note.at or note.created_at)
+    if at ~= "" then
+      meta = meta == "" and at or (meta .. "  " .. at)
+    end
+    if note.resolvable and not note.resolved then
+      meta = meta .. "  unresolved"
+    end
+    local cursor = 1
+    if meta ~= "" then
+      add(meta, { { col = 0, end_col = -1, group = "GlabUITitle" } })
+      cursor = #block.lines
+    end
+    add("")
+    local body = note.text or ""
+    if body == "" then
+      body = note.body or ""
+    end
+    if body == "" then
+      add("  none", { { col = 2, end_col = -1, group = "GlabUIDim" } })
+    else
+      add_markdown(add, body, width)
+    end
+    if #block.lines < height then
+      add("j/k read   e edit   h back   c comment", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    end
+    if detail.note_edge == "end" and #block.lines > 0 then
+      cursor = #block.lines
+    end
+    return finish(block, cursor)
+  end
   if section == "log" then
     local log = detail.log or {}
     local name = log.name or ""
@@ -554,7 +605,7 @@ local function build_content(state, width, height)
       end
     end
     if #block.lines < height then
-      add("j/k scroll   h back   d review", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+      add("j/k scroll   h back   s generate   S regenerate   e edit   d review", { { col = 0, end_col = -1, group = "GlabUIDim" } })
     end
     return finish(block, cursor)
   end
@@ -635,6 +686,42 @@ local function build_content(state, width, height)
   else
     add_markdown(add, description, width)
   end
+  add("")
+  local file_iid = tostring(mr.iid or detail.iid or "")
+  local summary_status = ""
+  if detail.draft_busy then
+    summary_status = "writing…"
+  elseif type(detail.draft_error) == "string" and detail.draft_error ~= "" then
+    summary_status = detail.draft_error
+  end
+  local file_at = detail.file_at or 1
+  if file_at < 1 then
+    file_at = 1
+  end
+  if file_at > 2 then
+    file_at = 2
+  end
+  local on_files = section == "files" and focus == "body"
+  local function file_row(name, status, picked)
+    local text = "  " .. name
+    if status ~= "" then
+      text = text .. "  " .. status
+    end
+    local hls = { { col = 2, end_col = -1, group = "GlabUIHeader" } }
+    if picked then
+      table.insert(hls, 1, { col = 0, end_col = -1, group = "GlabUISelect" })
+    elseif status ~= "" then
+      local at = text:find(status, 1, true)
+      if at then
+        local group = detail.draft_busy and "GlabUIDim" or "GlabUIFail"
+        hls[#hls + 1] = { col = at - 1, end_col = -1, group = group }
+      end
+    end
+    add(text, hls)
+    return #block.lines
+  end
+  local summary_line = file_row("!" .. file_iid .. "/summary.md", summary_status, on_files and file_at == 1)
+  local comment_line = file_row("!" .. file_iid .. "/comment.md", "", on_files and file_at == 2)
   add("")
   local comments = detail.comments or {}
   local summary = string.format("comments  %d notes, %d unresolved", comments.notes or 0, comments.unresolved or 0)
@@ -724,7 +811,9 @@ local function build_content(state, width, height)
   end
   add("pipelines", { { col = 0, end_col = -1, group = "GlabUIHeader" } })
   local cursor = title_at
-  if section == "notes" and note_cursor then
+  if section == "files" then
+    cursor = file_at == 2 and comment_line or summary_line
+  elseif section == "notes" and note_cursor then
     cursor = note_cursor
   end
   if #pipes == 0 then
@@ -757,7 +846,7 @@ local function build_content(state, width, height)
         text = text .. "  " .. pipe.kind
       end
       local hls = {}
-      if i == pipe_at and focus == "body" and section == "pipes" and follow ~= "page" then
+      if i == pipe_at and focus == "body" and section == "pipes" and follow ~= "page" and follow ~= "draft" then
         hls[#hls + 1] = { col = 0, end_col = -1, group = "GlabUISelect" }
       end
       local hl = glyph_hl(text, glyph, pipe.status)
@@ -767,7 +856,7 @@ local function build_content(state, width, height)
       if not add(text, hls) then
         break
       end
-      if follow ~= "page" and i == pipe_at and section == "pipes" then
+      if section == "pipes" and follow ~= "page" and follow ~= "draft" and i == pipe_at then
         cursor = #block.lines
       end
       local where = short_ref(pipe.ref)
@@ -871,11 +960,13 @@ local function build_content(state, width, height)
     end
   end
   if #block.lines < height then
-    local hint = "j/k pipeline   l jobs   n notes   c comment   h back   d review"
-    if section == "notes" then
-      hint = "j/k note   c comment   h back   d review"
+    local hint = "j/k pipeline   k files   l jobs   n notes   c comment   s generate   S regenerate   e edit   h back   d review"
+    if section == "files" or section == "summary" then
+      hint = "j/k file   l edit   s generate   S regenerate   e edit   h back   d review"
+    elseif section == "notes" then
+      hint = "j/k note   c comment   s generate   S regenerate   e edit   h back   d review"
     elseif section == "jobs" then
-      hint = "j/k job   enter log   h back   d review"
+      hint = "j/k job   enter log   s generate   S regenerate   e edit   h back   d review"
     end
     add(hint, { { col = 0, end_col = -1, group = "GlabUIDim" } })
   end

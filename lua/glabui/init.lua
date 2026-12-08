@@ -1,4 +1,6 @@
 local gitlab = require("bsi.git.gitlab")
+local summary = require("glabui.summary")
+local comment = require("glabui.comment")
 local view = require("glabui.view")
 
 local M = {}
@@ -13,6 +15,7 @@ local ns
 local gen = 0
 local jobs_gen = 0
 local log_gen = 0
+local summary_gen = 0
 
 local function alive()
   return side_win
@@ -77,6 +80,8 @@ function M.render()
   local title = " merge request "
   if composing then
     title = " comment "
+  elseif state and state.detail and state.detail.section == "notes" then
+    title = " note "
   elseif state and state.detail and state.detail.section == "log" then
     title = " job log "
   end
@@ -160,6 +165,23 @@ function M.review(ctx, mr)
   end)
 end
 
+function M.draft_summary(ctx, mr, cb)
+  local range = require("bsi.git.range")
+  range.resolve_mr(ctx.root, mr, function(spec, err)
+    if not spec then
+      cb(nil, err or "Failed to fetch merge request")
+      return
+    end
+    range.diff_text(ctx.root, spec.base, spec.head, function(diff, derr)
+      if diff == nil then
+        cb(nil, derr or "Failed to diff merge request")
+        return
+      end
+      summary.run(diff, cb, ctx.root)
+    end)
+  end)
+end
+
 local function selected_mr()
   if not state then
     return nil
@@ -197,6 +219,19 @@ local function start_review()
   local picked = mr
   M.close()
   M.review(ctx, picked)
+end
+
+local function open_browser()
+  if composing() or not state then
+    return
+  end
+  local mr = review_target()
+  local url = mr and mr.web_url or ""
+  if url == "" then
+    vim.notify("No merge request url", vim.log.levels.WARN)
+    return
+  end
+  require("bsi.system").open_url(url)
 end
 
 local function load_jobs(pipeline)
@@ -298,6 +333,7 @@ local function merge_note(comments, note)
     end
     if not at then
       items[#items + 1] = {
+        id = note.id,
         author = note.author or "",
         text = note.text,
         at = note.at or "",
@@ -331,6 +367,7 @@ function M.open_detail(mr)
     loading = true,
     pipe_at = 1,
     follow = "page",
+    draft = summary.text(iid),
   }
   if body_win and vim.api.nvim_win_is_valid(body_win) and vim.api.nvim_get_current_win() ~= body_win then
     vim.api.nvim_set_current_win(body_win)
@@ -358,6 +395,8 @@ function M.open_detail(mr)
     state.detail.pipelines = pipelines or {}
     state.detail.comments = comments or { notes = 0, unresolved = 0, snippets = {} }
     state.detail.approved = approved or {}
+    local on_summary = state.detail.section == "summary" or (state.detail.section == "files" and (state.detail.file_at or 1) == 1)
+    local hold_summary = on_summary or state.detail.draft_busy or (type(state.detail.draft_error) == "string" and state.detail.draft_error ~= "")
     state.detail.follow = "page"
     state.detail.section = "pipes"
     if state.pending_note then
@@ -378,6 +417,12 @@ function M.open_detail(mr)
     state.detail.pipe_at = 1
     state.detail.jobs = nil
     state.detail.jobs_loading = false
+    state.detail.draft = summary.text(iid)
+    if state.detail.section ~= "notes" and hold_summary then
+      state.detail.section = "files"
+      state.detail.file_at = 1
+      state.detail.follow = "files"
+    end
     M.render()
     local first = state.detail.pipelines[1]
     if first then
@@ -454,14 +499,61 @@ local function move_mr(delta)
   M.render()
 end
 
+local function focus_file(at)
+  state.focus = "body"
+  state.detail.section = "files"
+  state.detail.file_at = at
+  state.detail.follow = "files"
+  if body_win and vim.api.nvim_win_is_valid(body_win) and vim.api.nvim_get_current_win() ~= body_win then
+    vim.api.nvim_set_current_win(body_win)
+  end
+  M.render()
+end
+
+local function file_above_pipes()
+  if state.detail.follow == "pipes" then
+    return 2
+  end
+  return 1
+end
+
+local function move_file(delta)
+  if composing() or not state or not state.detail then
+    return
+  end
+  local next_at = (state.detail.file_at or 1) + delta
+  if next_at < 1 then
+    state.focus = "body"
+    state.detail.section = "pipes"
+    state.detail.follow = "page"
+    M.render()
+    return
+  end
+  if next_at > 2 then
+    state.focus = "body"
+    state.detail.section = "pipes"
+    state.detail.follow = "pipes"
+    if not state.detail.pipe_at or state.detail.pipe_at < 1 then
+      state.detail.pipe_at = 1
+    end
+    M.render()
+    return
+  end
+  focus_file(next_at)
+end
+
 local function move_pipe(delta)
   if composing() or not state or not state.detail then
     return
   end
   local pipes = state.detail.pipelines or {}
   if #pipes == 0 then
+    if delta < 0 then
+      focus_file(file_above_pipes())
+    end
     return
   end
+  local from_list = state.detail.follow == "pipes"
   local current = state.detail.pipe_at or 1
   local next_at = current + delta
   if next_at < 1 then
@@ -473,6 +565,10 @@ local function move_pipe(delta)
   state.focus = "body"
   state.detail.follow = "pipes"
   state.detail.section = "pipes"
+  if delta < 0 and current <= 1 then
+    focus_file(from_list and 2 or 1)
+    return
+  end
   if next_at == current then
     M.render()
     return
@@ -536,7 +632,7 @@ local function drill()
     return
   end
   local section = state.detail.section or "pipes"
-  if section == "log" or section == "notes" then
+  if section == "log" or section == "notes" or section == "summary" or section == "files" then
     return
   end
   if section == "jobs" then
@@ -561,6 +657,16 @@ local function back()
     return
   end
   local section = state.detail and state.detail.section or "pipes"
+  if section == "summary" or section == "files" then
+    state.detail.section = "pipes"
+    state.detail.follow = "page"
+    state.focus = "body"
+    if body_win and vim.api.nvim_win_is_valid(body_win) then
+      vim.api.nvim_set_current_win(body_win)
+    end
+    M.render()
+    return
+  end
   if section == "notes" then
     state.detail.section = "pipes"
     state.detail.follow = "page"
@@ -593,6 +699,243 @@ local function back()
   M.render()
 end
 
+local function watch_draft(iid)
+  return function(text)
+    if not alive() or not state or not state.detail or state.detail.iid ~= iid then
+      return
+    end
+    state.detail.draft = text
+    state.detail.draft_busy = false
+    state.detail.draft_error = nil
+    state.detail.draft_log = nil
+    M.render()
+  end
+end
+
+local function reveal_draft(mr, text)
+  if not alive() or not state then
+    local buf = summary.find(mr.iid)
+    if buf then
+      summary.focus(buf)
+    end
+    return
+  end
+  if not state.detail or state.detail.iid ~= mr.iid then
+    M.open_detail(mr)
+  end
+  if state.detail and state.detail.iid == mr.iid then
+    state.detail.draft = text
+    state.detail.draft_busy = false
+    state.detail.draft_error = nil
+    state.detail.draft_log = nil
+    if state.detail.section ~= "notes" and state.detail.section ~= "jobs" and state.detail.section ~= "log" then
+      state.detail.section = "files"
+      state.detail.file_at = 1
+      state.detail.follow = "files"
+    end
+    state.focus = "body"
+    if body_win and vim.api.nvim_win_is_valid(body_win) and vim.api.nvim_get_current_win() ~= body_win then
+      vim.api.nvim_set_current_win(body_win)
+    end
+    M.render()
+  end
+end
+
+local function keep_summary(ctx, mr, text, replace)
+  local buf = summary.open(ctx, mr.iid, text, {
+    focus = false,
+    on_change = watch_draft(mr.iid),
+  })
+  if replace and buf then
+    summary.write(buf, text)
+  end
+  reveal_draft(mr, text)
+end
+
+local function show_file(mr, fields)
+  if not alive() or not state then
+    return
+  end
+  if not state.detail or state.detail.iid ~= mr.iid then
+    M.open_detail(mr)
+  end
+  if not state.detail or state.detail.iid ~= mr.iid then
+    return
+  end
+  for key, value in pairs(fields) do
+    state.detail[key] = value
+  end
+  if state.detail.section ~= "notes" and state.detail.section ~= "jobs" and state.detail.section ~= "log" then
+    state.detail.section = "files"
+    state.detail.file_at = 1
+    state.detail.follow = "files"
+  end
+  state.focus = "body"
+  if body_win and vim.api.nvim_win_is_valid(body_win) and vim.api.nvim_get_current_win() ~= body_win then
+    vim.api.nvim_set_current_win(body_win)
+  end
+  M.render()
+end
+
+local function begin_summary(force)
+  if composing() or not state or not alive() then
+    return
+  end
+  local mr = review_target()
+  if not mr or not session.root or session.root == "" then
+    return
+  end
+  local ctx = {
+    root = session.root,
+    host = session.host,
+    project = session.project,
+    token = session.token,
+  }
+  local picked = {
+    iid = mr.iid,
+    source_branch = mr.source_branch,
+    target_branch = mr.target_branch,
+  }
+  local open_buf = summary.find(picked.iid)
+  local failed = state.detail and state.detail.iid == picked.iid and type(state.detail.draft_error) == "string" and state.detail.draft_error ~= ""
+  if open_buf and not force and not failed then
+    keep_summary(ctx, picked, summary.text(picked.iid) or "")
+    return
+  end
+  summary_gen = summary_gen + 1
+  local ticket = summary_gen
+  local replace = open_buf ~= nil
+  show_file(picked, { draft_busy = true, draft_error = nil, draft_log = nil })
+  local function finish(text, err, log)
+    if ticket ~= summary_gen then
+      return
+    end
+    if not text or text == "" then
+      local reason = err or "Summary command returned nothing"
+      show_file(picked, { draft_busy = false, draft_error = reason, draft_log = log })
+      vim.notify(reason, vim.log.levels.ERROR)
+      return
+    end
+    keep_summary(ctx, picked, text, replace)
+  end
+  if not summary.command() then
+    gitlab.request(session, gitlab.mr_path(session.project, picked.iid), function(body, reason)
+      if ticket ~= summary_gen then
+        return
+      end
+      if not body then
+        finish(nil, reason or "GitLab request failed")
+        return
+      end
+      local parsed, err = gitlab.parse_mr(body)
+      if not parsed then
+        finish(nil, err or "Bad GitLab response")
+        return
+      end
+      finish(parsed.description or "")
+    end)
+    return
+  end
+  vim.notify("Writing summary for !" .. tostring(picked.iid), vim.log.levels.INFO)
+  M.draft_summary(ctx, picked, finish)
+end
+
+local function edit_summary()
+  if composing() or not state or not alive() then
+    return
+  end
+  local mr = review_target()
+  if not mr or not session.root or session.root == "" then
+    return
+  end
+  local ctx = {
+    root = session.root,
+    host = session.host,
+    project = session.project,
+    token = session.token,
+  }
+  local function go(text)
+    summary.open(ctx, mr.iid, text or "", {
+      focus = false,
+      on_change = watch_draft(mr.iid),
+    })
+    local buf = summary.find(mr.iid)
+    if alive() then
+      M.close()
+    end
+    summary.focus(buf)
+  end
+  if summary.find(mr.iid) then
+    go(summary.text(mr.iid) or "")
+    return
+  end
+  local known
+  if state.detail and state.detail.iid == mr.iid and state.detail.mr and not state.detail.loading then
+    known = state.detail.mr.description or ""
+  elseif type(mr.description) == "string" and mr.description ~= "" then
+    known = mr.description
+  end
+  if known ~= nil then
+    go(known)
+    return
+  end
+  gitlab.request(session, gitlab.mr_path(session.project, mr.iid), function(body, reason)
+    if not body then
+      vim.notify(reason or "GitLab request failed", vim.log.levels.ERROR)
+      return
+    end
+    local parsed, err = gitlab.parse_mr(body)
+    if not parsed then
+      vim.notify(err or "Bad GitLab response", vim.log.levels.ERROR)
+      return
+    end
+    go(parsed.description or "")
+  end)
+end
+
+local function edit_comment()
+  if composing() or not state or not alive() then
+    return
+  end
+  local mr = review_target()
+  if not mr or not session.project or session.project == "" then
+    return
+  end
+  local buf = comment.open({
+    host = session.host,
+    project = session.project,
+    token = session.token,
+  }, mr.iid)
+  if alive() then
+    M.close()
+  end
+  comment.focus(buf)
+end
+
+local function edit_selected()
+  if state and state.detail and state.detail.section == "files" and (state.detail.file_at or 1) == 2 then
+    edit_comment()
+    return true
+  end
+  if state and state.detail and (state.detail.section == "files" or state.detail.section == "summary") then
+    edit_summary()
+    return true
+  end
+  return false
+end
+
+function M.open_summary_buffer()
+  local buf = summary.last()
+  if not buf then
+    vim.notify("No summary draft", vim.log.levels.WARN)
+    return
+  end
+  if alive() then
+    M.close()
+  end
+  summary.focus(buf)
+end
+
 local bind
 
 local function clear_compose_maps()
@@ -604,6 +947,24 @@ local function clear_compose_maps()
   bind(body_buf, "body")
 end
 
+local function note_thread()
+  local comments = state and state.detail and state.detail.comments or {}
+  local thread = comments.items
+  if type(thread) ~= "table" or #thread == 0 then
+    thread = comments.snippets or {}
+  end
+  return thread
+end
+
+local function current_note()
+  local thread = note_thread()
+  local at = state and state.detail and state.detail.note_at or 1
+  if at < 1 then
+    at = 1
+  end
+  return thread[at], at
+end
+
 local function cancel_comment()
   if not composing() then
     return
@@ -611,9 +972,16 @@ local function cancel_comment()
   if vim.fn.mode():find("i") then
     vim.cmd.stopinsert()
   end
+  local editing = state.detail.editing
   state.detail.composing = false
-  state.detail.section = "pipes"
-  state.detail.follow = "page"
+  state.detail.editing = nil
+  if editing then
+    state.detail.section = "notes"
+    state.detail.follow = "notes"
+  else
+    state.detail.section = "pipes"
+    state.detail.follow = "page"
+  end
   clear_compose_maps()
   if body_win and vim.api.nvim_win_is_valid(body_win) then
     vim.api.nvim_set_current_win(body_win)
@@ -635,9 +1003,57 @@ local function submit_comment()
   end
   local mr = state.detail.mr
   local iid = state.detail.iid
+  local editing = state.detail.editing
   state.detail.composing = false
+  state.detail.editing = nil
   clear_compose_maps()
   local ticket = gen
+  if editing then
+    gitlab.request(session, gitlab.note_path(session.project, iid, editing), function(body, reason)
+      if ticket ~= gen or not alive() then
+        return
+      end
+      if not body then
+        vim.notify(reason or "GitLab request failed", vim.log.levels.ERROR)
+        if state.detail then
+          state.detail.section = "notes"
+          state.detail.follow = "notes"
+          M.render()
+        end
+        return
+      end
+      local parsed, perr = gitlab.parse_note(body)
+      if not parsed then
+        vim.notify(perr or "Bad GitLab response", vim.log.levels.ERROR)
+        if state.detail then
+          state.detail.section = "notes"
+          state.detail.follow = "notes"
+          M.render()
+        end
+        return
+      end
+      local thread = note_thread()
+      for _, item in ipairs(thread) do
+        if item.id == editing then
+          item.text = parsed.text
+          if parsed.author ~= "" then
+            item.author = parsed.author
+          end
+          if parsed.at ~= "" then
+            item.at = parsed.at
+          end
+        end
+      end
+      state.detail.section = "notes"
+      state.detail.follow = "notes"
+      M.render()
+      vim.notify("Updated comment on !" .. tostring(iid), vim.log.levels.INFO)
+    end, {
+      method = "PUT",
+      body = vim.json.encode({ body = text }),
+    })
+    return
+  end
   gitlab.request(session, gitlab.notes_path(session.project, iid), function(body, reason)
     if ticket ~= gen or not alive() then
       return
@@ -706,6 +1122,87 @@ local function begin_comment()
   pcall(vim.cmd.startinsert)
 end
 
+local function release_edit_motions()
+  if not body_buf then
+    return
+  end
+  for _, lhs in ipairs({ "j", "k", "h", "l", "<CR>" }) do
+    pcall(vim.keymap.del, "n", lhs, { buffer = body_buf })
+  end
+end
+
+local function with_user(cb)
+  if session.username and session.username ~= "" then
+    cb(session.username)
+    return
+  end
+  gitlab.request(session, gitlab.user_path(), function(body, reason)
+    if not alive() then
+      return
+    end
+    if not body then
+      vim.notify(reason or "GitLab request failed", vim.log.levels.ERROR)
+      return
+    end
+    local name, err = gitlab.parse_user(body)
+    if not name then
+      vim.notify(err or "Bad GitLab response", vim.log.levels.ERROR)
+      return
+    end
+    session.username = name
+    cb(name)
+  end)
+end
+
+local function edit_note()
+  if composing() or not state or not state.detail or not alive() then
+    return
+  end
+  if state.detail.section ~= "notes" then
+    return
+  end
+  local note = current_note()
+  if not note or note.id == nil then
+    vim.notify("Cannot edit this comment", vim.log.levels.WARN)
+    return
+  end
+  local picked = note
+  with_user(function(username)
+    if not alive() or not state or not state.detail or composing() then
+      return
+    end
+    if state.detail.section ~= "notes" then
+      return
+    end
+    local now = current_note()
+    if not now or now.id ~= picked.id then
+      return
+    end
+    if now.author ~= username then
+      vim.notify("Cannot edit this comment", vim.log.levels.WARN)
+      return
+    end
+    state.detail.composing = true
+    state.detail.editing = now.id
+    state.focus = "body"
+    if body_win and vim.api.nvim_win_is_valid(body_win) and vim.api.nvim_get_current_win() ~= body_win then
+      vim.api.nvim_set_current_win(body_win)
+    end
+    vim.bo[body_buf].modifiable = true
+    vim.api.nvim_buf_set_lines(body_buf, 0, -1, false, vim.split(now.text or "", "\n", { plain = true }))
+    vim.bo[body_buf].modified = true
+    release_edit_motions()
+    vim.keymap.set("n", "<C-s>", submit_comment, { buffer = body_buf, silent = true, nowait = true })
+    vim.keymap.set("i", "<C-s>", function()
+      vim.cmd.stopinsert()
+      vim.schedule(submit_comment)
+    end, { buffer = body_buf, silent = true })
+    vim.keymap.set("n", "q", cancel_comment, { buffer = body_buf, silent = true, nowait = true })
+    vim.keymap.set("n", "<Esc>", cancel_comment, { buffer = body_buf, silent = true, nowait = true })
+    vim.notify("Editing comment  <C-s> saves", vim.log.levels.INFO)
+  end)
+end
+
 local function show_notes()
   if composing() or not state then
     return
@@ -731,15 +1228,11 @@ local function show_notes()
   M.render()
 end
 
-local function move_note(delta)
+local function move_note(delta, edge)
   if composing() or not state or not state.detail then
     return
   end
-  local comments = state.detail.comments or {}
-  local thread = comments.items
-  if type(thread) ~= "table" or #thread == 0 then
-    thread = comments.snippets or {}
-  end
+  local thread = note_thread()
   if #thread == 0 then
     return
   end
@@ -758,10 +1251,45 @@ local function move_note(delta)
   state.detail.section = "notes"
   state.detail.follow = "notes"
   state.detail.note_at = next_at
+  state.detail.note_edge = edge
   if body_win and vim.api.nvim_win_is_valid(body_win) and vim.api.nvim_get_current_win() ~= body_win then
     vim.api.nvim_set_current_win(body_win)
   end
   M.render()
+  if state and state.detail then
+    state.detail.note_edge = nil
+  end
+end
+
+local function read_note(delta)
+  if composing() or not state or not state.detail then
+    return
+  end
+  if state.detail.section ~= "notes" then
+    move_note(delta)
+    return
+  end
+  local count = 0
+  local height = 0
+  local line = 1
+  if body_buf and vim.api.nvim_buf_is_valid(body_buf) then
+    count = vim.api.nvim_buf_line_count(body_buf)
+  end
+  if body_win and vim.api.nvim_win_is_valid(body_win) then
+    height = vim.api.nvim_win_get_height(body_win)
+    line = vim.api.nvim_win_get_cursor(body_win)[1]
+  end
+  if count > height and height > 0 then
+    if delta > 0 and line < count then
+      scroll_log(1)
+      return
+    end
+    if delta < 0 and line > 1 then
+      scroll_log(-1)
+      return
+    end
+  end
+  move_note(delta, delta < 0 and "end" or nil)
 end
 
 bind = function(target, kind)
@@ -772,7 +1300,23 @@ bind = function(target, kind)
   map("<Esc>", M.close)
   map("r", M.refresh)
   map("d", start_review)
+  map("o", open_browser)
   map("c", begin_comment)
+  map("s", function()
+    begin_summary(false)
+  end)
+  map("S", function()
+    begin_summary(true)
+  end)
+  map("e", function()
+    if state and state.detail and state.detail.section == "notes" then
+      edit_note()
+      return
+    end
+    if not edit_selected() then
+      edit_summary()
+    end
+  end)
   map("n", show_notes)
   if kind == "side" then
     map("j", function()
@@ -796,7 +1340,9 @@ bind = function(target, kind)
       elseif section == "jobs" then
         move_job(1)
       elseif section == "notes" then
-        move_note(1)
+        read_note(1)
+      elseif section == "summary" or section == "files" then
+        move_file(1)
       else
         move_pipe(1)
       end
@@ -808,14 +1354,26 @@ bind = function(target, kind)
       elseif section == "jobs" then
         move_job(-1)
       elseif section == "notes" then
-        move_note(-1)
+        read_note(-1)
+      elseif section == "summary" or section == "files" then
+        move_file(-1)
       else
         move_pipe(-1)
       end
     end)
     map("h", back)
-    map("l", drill)
-    map("<CR>", drill)
+    map("l", function()
+      if edit_selected() then
+        return
+      end
+      drill()
+    end)
+    map("<CR>", function()
+      if edit_selected() then
+        return
+      end
+      drill()
+    end)
   end
 end
 

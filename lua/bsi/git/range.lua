@@ -72,6 +72,22 @@ local function git_wait(root, args, cb)
   end)
 end
 
+function M.diff_text(root, base, head, done)
+  if not root or root == "" or not base or base == "" or not head or head == "" then
+    vim.schedule(function()
+      done(nil, "Missing review range")
+    end)
+    return
+  end
+  git_wait(root, { "diff", "--no-color", "--find-renames", base, head }, function(obj)
+    if not obj or obj.code ~= 0 then
+      done(nil, "Failed to diff merge request")
+      return
+    end
+    done(obj.stdout or "")
+  end)
+end
+
 local function sha_of(obj)
   if not obj or obj.code ~= 0 then
     return nil

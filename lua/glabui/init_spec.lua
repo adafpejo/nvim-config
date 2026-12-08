@@ -1,5 +1,6 @@
 local glab = require("glabui")
 local gitlab = require("bsi.git.gitlab")
+local config = require("bsi.config")
 
 local function press(lhs)
   local maps = vim.api.nvim_buf_get_keymap(0, "n")
@@ -16,6 +17,9 @@ describe("glabui", function()
   local orig_request
   local orig_discover
   local orig_review
+  local orig_draft
+  local orig_cmd
+  local orig_open
   local reviewed
   local paths
 
@@ -34,6 +38,9 @@ describe("glabui", function()
     orig_request = gitlab.request
     orig_discover = glab.discover
     orig_review = glab.review
+    orig_draft = glab.draft_summary
+    orig_cmd = config.glabui_summary_cmd
+    orig_open = require("bsi.system").open_url
     list_body = vim.json.encode({
       {
         iid = 42,
@@ -41,6 +48,7 @@ describe("glabui", function()
         author = { username = "ann" },
         source_branch = "feat",
         target_branch = "main",
+        web_url = "https://gitlab.example.com/group/repo/-/merge_requests/42",
         head_pipeline = { id = 9, status = "running", sha = "abcdef1234567890" },
       },
       {
@@ -50,6 +58,7 @@ describe("glabui", function()
         source_branch = "fix",
         target_branch = "main",
         draft = true,
+        web_url = "https://gitlab.example.com/group/repo/-/merge_requests/7",
         head_pipeline = { id = 3, status = "success", sha = "1234abcd5678" },
       },
     })
@@ -62,6 +71,7 @@ describe("glabui", function()
       created_at = "2026-02-01T14:03:22.000Z",
       updated_at = "2026-02-02T09:10:00.000Z",
       description = "## Summary\n\nAdds the **widget**.",
+      web_url = "https://gitlab.example.com/group/repo/-/merge_requests/42",
       reviewers = { { username = "cam" } },
     })
     pipes_body = vim.json.encode({
@@ -117,13 +127,35 @@ describe("glabui", function()
       paths[#paths + 1] = path
       assert.equals("test-token-should-not-appear", session.token)
       if type(opts) == "table" and opts.method == "POST" then
-        posted = { path = path, body = opts.body }
+        posted = { path = path, body = opts.body, method = "POST" }
         local sent = vim.json.decode(opts.body)
         cb(vim.json.encode({
           id = 99,
           body = sent.body,
           created_at = "2026-03-05T12:00:00.000Z",
           author = { username = "lee" },
+        }))
+        return
+      end
+      if type(opts) == "table" and opts.method == "PUT" then
+        posted = { path = path, body = opts.body, method = "PUT" }
+        local sent = vim.json.decode(opts.body)
+        if path:find("/notes/", 1, true) then
+          cb(vim.json.encode({
+            id = 5,
+            body = sent.body,
+            created_at = "2026-02-01T15:04:00.000Z",
+            author = { username = "ann" },
+          }))
+          return
+        end
+        cb(vim.json.encode({
+          iid = 42,
+          title = "First change",
+          description = sent.description,
+          author = { username = "ann" },
+          source_branch = "feat",
+          target_branch = "main",
         }))
         return
       end
@@ -139,6 +171,8 @@ describe("glabui", function()
         cb(disc_body)
       elseif path:find("/pipelines", 1, true) then
         cb(pipes_body)
+      elseif path == "/user" then
+        cb(vim.json.encode({ username = "ann" }))
       elseif path:find("/approvals", 1, true) then
         cb(vim.json.encode({
           approved_by = { { user = { username = "cam" } } },
@@ -161,6 +195,31 @@ describe("glabui", function()
     gitlab.request = orig_request
     glab.discover = orig_discover
     glab.review = orig_review
+    glab.draft_summary = orig_draft
+    config.glabui_summary_cmd = orig_cmd
+    require("bsi.system").open_url = orig_open
+    for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(bufnr) then
+        local name = vim.api.nvim_buf_get_name(bufnr)
+        if name:find("glabui://", 1, true) then
+          for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+            if #vim.api.nvim_list_wins() > 1 and vim.api.nvim_win_is_valid(win) then
+              pcall(vim.api.nvim_win_close, win, true)
+            end
+          end
+          if vim.api.nvim_buf_is_valid(bufnr) then
+            vim.bo[bufnr].modified = false
+            vim.bo[bufnr].bufhidden = "hide"
+          end
+          if vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_get_current_buf() == bufnr then
+            vim.cmd("enew!")
+          end
+          if vim.api.nvim_buf_is_valid(bufnr) then
+            pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+          end
+        end
+      end
+    end
   end)
 
   local function modal_text()
@@ -207,6 +266,24 @@ describe("glabui", function()
     for _, target in ipairs(floats) do
       assert.is_false(vim.api.nvim_win_is_valid(target))
     end
+  end)
+
+  it("opens the selected merge request in the browser with o", function()
+    local opened
+    require("bsi.system").open_url = function(url)
+      opened = url
+    end
+    glab.open()
+    press("j")
+    local before = #paths
+    press("o")
+    assert.are.equal("https://gitlab.example.com/group/repo/-/merge_requests/7", opened)
+    assert.is_truthy(vim.api.nvim_get_current_line():find("!7", 1, true))
+    assert.equals(before, #paths)
+    press("l")
+    press("o")
+    assert.are.equal("https://gitlab.example.com/group/repo/-/merge_requests/42", opened)
+    assert.equals("glabui", vim.bo.filetype)
   end)
 
   it("opens the merge request for the current branch", function()
@@ -334,6 +411,71 @@ describe("glabui", function()
     assert.is_truthy(posted.body:find("ship it", 1, true))
   end)
 
+  it("reads one comment at a time and edits your own", function()
+    disc_body = vim.json.encode({
+      {
+        notes = {
+          {
+            id = 5,
+            system = false,
+            body = "paragraph 1 stays.\n\nparagraph 2 stays.\n\nparagraph 3 stays.\n\nparagraph 4 stays.\n\nparagraph 5 stays.\n\nparagraph 6 stays.\n\nparagraph 7 stays.\n\nparagraph 8 stays.\n\nparagraph 9 stays.\n\nparagraph 10 stays.\n\nparagraph 11 stays.\n\nparagraph 12 stays.",
+            author = { username = "ann" },
+            created_at = "2026-02-01T15:04:00.000Z",
+            resolvable = true,
+            resolved = false,
+          },
+          {
+            id = 6,
+            system = false,
+            body = "second note",
+            author = { username = "bob" },
+            created_at = "2026-02-02T09:00:00.000Z",
+          },
+        },
+      },
+    })
+    glab.open()
+    press("<CR>")
+    press("n")
+    vim.api.nvim_win_set_height(0, 8)
+    local text = modal_text()
+    assert.is_truthy(text:find("paragraph 1", 1, true))
+    assert.is_truthy(text:find("1/2", 1, true))
+    assert.is_falsy(text:find("second note", 1, true))
+    assert.is_falsy(text:find("pipelines", 1, true))
+    local first = vim.api.nvim_win_get_cursor(0)[1]
+    press("j")
+    assert.is_true(vim.api.nvim_win_get_cursor(0)[1] > first)
+    assert.is_truthy(modal_text():find("paragraph 1", 1, true))
+    assert.is_falsy(modal_text():find("second note", 1, true))
+    for _ = 1, 80 do
+      press("j")
+    end
+    text = modal_text()
+    assert.is_truthy(text:find("second note", 1, true))
+    assert.is_falsy(text:find("paragraph 12", 1, true))
+    press("e")
+    assert.is_false(vim.bo.modifiable)
+    assert.is_nil(posted)
+    press("k")
+    assert.is_truthy(modal_text():find("paragraph 1", 1, true))
+    press("e")
+    assert.is_true(vim.bo.modifiable)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {})
+    press_ctrl_s()
+    assert.is_nil(posted)
+    assert.is_true(vim.bo.modifiable)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "rewritten" })
+    press_ctrl_s()
+    assert.equals("PUT", posted.method)
+    assert.is_truthy(posted.path:find("/notes/5", 1, true))
+    assert.is_truthy(posted.path:find("group%2Frepo", 1, true))
+    assert.equals("rewritten", vim.json.decode(posted.body).body)
+    assert.is_truthy(modal_text():find("rewritten", 1, true))
+    assert.is_falsy(modal_text():find("second note", 1, true))
+    assert.is_false(vim.bo.modifiable)
+  end)
+
   it("reads merge request comments", function()
     glab.open()
     press("<CR>")
@@ -444,5 +586,224 @@ describe("glabui", function()
     end
     assert.is_true(vim.bo.modifiable)
     assert.equals("keep this", vim.api.nvim_buf_get_lines(0, 0, -1, false)[1])
+  end)
+
+  it("passes the merge request diff to the summary command", function()
+    local range = require("bsi.git.range")
+    local summary_mod = require("glabui.summary")
+    local orig_resolve = range.resolve_mr
+    local orig_diff = range.diff_text
+    local orig_run = summary_mod.run
+    range.resolve_mr = function(_, _, cb)
+      cb({ base = "aaa", head = "bbb" })
+    end
+    range.diff_text = function(_, base, head, cb)
+      assert.equals("aaa", base)
+      assert.equals("bbb", head)
+      cb("DIFF")
+    end
+    summary_mod.run = function(diff, cb)
+      assert.equals("DIFF", diff)
+      cb("SUM")
+    end
+    local got
+    local ok, err = pcall(function()
+      glab.draft_summary({ root = "/tmp/glabui-test" }, { iid = 42, source_branch = "feat", target_branch = "main" }, function(text)
+        got = text
+      end)
+      assert.equals("SUM", got)
+    end)
+    range.resolve_mr = orig_resolve
+    range.diff_text = orig_diff
+    summary_mod.run = orig_run
+    if not ok then
+      error(err)
+    end
+  end)
+
+  it("reviews a local summary before updating the merge request", function()
+    config.glabui_summary_cmd = { "cat" }
+    glab.draft_summary = function(_, _, cb)
+      cb("Ships the widget.")
+    end
+    glab.open()
+    press("s")
+    assert.equals("glabui", vim.bo.filetype)
+    local shown = modal_text()
+    assert.is_truthy(shown:find("!42/summary.md", 1, true))
+    assert.is_truthy(shown:find("!42/comment.md", 1, true))
+    assert.is_falsy(shown:find("Ships the widget.", 1, true))
+    assert.is_falsy(shown:find("test-token-should-not-appear", 1, true))
+    glab.open_summary_buffer()
+    assert.equals("markdown", vim.bo.filetype)
+    assert.is_true(vim.bo.modifiable)
+    assert.equals("Ships the widget.", table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"))
+    press_ctrl_s()
+    assert.is_nil(posted)
+    assert.equals("diff", vim.bo.filetype)
+    local review = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert.is_truthy(review:find("update !42", 1, true))
+    assert.is_truthy(review:find("set description", 1, true))
+    assert.is_truthy(review:find("Ships the widget.", 1, true))
+    assert.is_falsy(review:find("test-token-should-not-appear", 1, true))
+    assert.equals("acwrite", vim.bo.buftype)
+    assert.is_truthy(vim.api.nvim_buf_get_name(0):find("/transaction", 1, true))
+    vim.cmd("write")
+    assert.equals("PUT", posted.method)
+    assert.is_truthy(posted.path:find("/merge_requests/42", 1, true))
+    assert.is_truthy(posted.path:find("group%2Frepo", 1, true))
+    assert.is_falsy(posted.path:find("/notes", 1, true))
+    assert.equals("Ships the widget.", vim.json.decode(posted.body).description)
+    local draft = vim.fn.bufnr("glabui://mr/42/summary")
+    assert.is_false(vim.bo[draft].modified)
+  end)
+
+  it("does not send a summary that matches the current description", function()
+    config.glabui_summary_cmd = { "cat" }
+    glab.draft_summary = function(_, _, cb)
+      cb("## Summary\n\nAdds the **widget**.")
+    end
+    glab.open()
+    press("s")
+    press("e")
+    press_ctrl_s()
+    local review = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert.is_truthy(review:find("No changes", 1, true))
+    press_ctrl_s()
+    assert.is_nil(posted)
+  end)
+
+  it("refreshes the transaction when the local summary changes", function()
+    config.glabui_summary_cmd = { "cat" }
+    glab.draft_summary = function(_, _, cb)
+      cb("Ships the widget.")
+    end
+    glab.open()
+    press("s")
+    press("e")
+    press_ctrl_s()
+    local draft = vim.fn.bufnr("glabui://mr/42/summary")
+    vim.api.nvim_buf_set_lines(draft, 0, -1, false, { "Changed again" })
+    press_ctrl_s()
+    assert.is_nil(posted)
+    local review = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert.is_truthy(review:find("Changed again", 1, true))
+  end)
+
+  it("focuses the summary file and the comment file", function()
+    config.glabui_summary_cmd = { "cat" }
+    glab.draft_summary = function(_, _, cb)
+      cb(nil, "model missing", { "request failed", "model missing" })
+    end
+    glab.open()
+    press("<CR>")
+    press("k")
+    assert.is_truthy(vim.api.nvim_get_current_line():find("!42/summary.md", 1, true))
+    press("j")
+    assert.is_truthy(vim.api.nvim_get_current_line():find("!42/comment.md", 1, true))
+    press("k")
+    assert.is_truthy(vim.api.nvim_get_current_line():find("!42/summary.md", 1, true))
+    press("s")
+    local line = vim.api.nvim_get_current_line()
+    assert.is_truthy(line:find("!42/summary.md", 1, true))
+    assert.is_truthy(line:find("model missing", 1, true))
+    assert.is_falsy(line:find("request failed", 1, true))
+    press("h")
+    assert.is_truthy(vim.api.nvim_get_current_line():find("First change", 1, true))
+  end)
+
+  it("posts a comment from the comment file", function()
+    glab.open()
+    press("<CR>")
+    press("k")
+    press("j")
+    press("l")
+    assert.equals("markdown", vim.bo.filetype)
+    assert.is_truthy(vim.api.nvim_buf_get_name(0):find("glabui://mr/42/comment", 1, true))
+    vim.cmd("write")
+    assert.is_nil(posted)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "ship the note" })
+    vim.cmd("write")
+    assert.equals("POST", posted.method)
+    assert.is_truthy(posted.path:find("/notes", 1, true))
+    assert.is_truthy(posted.path:find("group%2Frepo", 1, true))
+    assert.equals("ship the note", vim.json.decode(posted.body).body)
+    assert.is_falsy(vim.api.nvim_buf_get_name(0):find("test-token-should-not-appear", 1, true))
+    assert.is_false(vim.bo.modified)
+  end)
+
+  it("keeps a failed summary on the file and generates again", function()
+    config.glabui_summary_cmd = { "cat" }
+    local calls = 0
+    glab.draft_summary = function(_, _, cb)
+      calls = calls + 1
+      if calls == 1 then
+        cb(nil, "model missing")
+        return
+      end
+      cb("Ships the widget.")
+    end
+    glab.open()
+    press("s")
+    local shown = modal_text()
+    assert.is_truthy(shown:find("!42/summary.md", 1, true))
+    assert.is_truthy(shown:find("model missing", 1, true))
+    assert.equals(-1, vim.fn.bufnr("glabui://mr/42/summary"))
+    press("s")
+    shown = modal_text()
+    assert.is_falsy(shown:find("Ships the widget.", 1, true))
+    assert.is_falsy(shown:find("model missing", 1, true))
+    assert.equals("glabui", vim.bo.filetype)
+    press("e")
+    assert.equals("Ships the widget.", table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"))
+  end)
+
+  it("regenerates the summary file", function()
+    config.glabui_summary_cmd = { "cat" }
+    local calls = 0
+    glab.draft_summary = function(_, _, cb)
+      calls = calls + 1
+      cb(calls == 1 and "First draft." or "Second draft.")
+    end
+    glab.open()
+    press("s")
+    press("S")
+    local shown = modal_text()
+    assert.is_truthy(shown:find("!42/summary.md", 1, true))
+    assert.is_falsy(shown:find("Second draft.", 1, true))
+    assert.is_falsy(shown:find("First draft.", 1, true))
+    press("e")
+    assert.equals("markdown", vim.bo.filetype)
+    assert.equals("Second draft.", table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"))
+  end)
+
+  it("opens the current description when no summary command is set", function()
+    config.glabui_summary_cmd = nil
+    glab.open()
+    press("s")
+    assert.equals("glabui", vim.bo.filetype)
+    local shown = modal_text()
+    assert.is_truthy(shown:find("!42/summary.md", 1, true))
+    assert.is_truthy(shown:find("widget", 1, true))
+    press("e")
+    assert.equals("markdown", vim.bo.filetype)
+    local text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert.is_truthy(text:find("Adds the **widget**.", 1, true))
+    assert.is_nil(posted)
+  end)
+
+  it("leaves a comment draft in place when summarizing", function()
+    config.glabui_summary_cmd = { "cat" }
+    glab.draft_summary = function()
+      error("summary should not start")
+    end
+    glab.open()
+    press("<CR>")
+    press("c")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "keep this" })
+    press("s")
+    assert.is_true(vim.bo.modifiable)
+    assert.equals("keep this", vim.api.nvim_buf_get_lines(0, 0, -1, false)[1])
+    assert.equals(-1, vim.fn.bufnr("glabui://mr/42/summary"))
   end)
 end)
