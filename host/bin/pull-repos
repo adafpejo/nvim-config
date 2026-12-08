@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Update local master (or main as fallback) in every git repo found in
+# the immediate subdirectories of a directory.
+#
+# Usage: ./update-repos.sh [root_dir] [branch]
+#   root_dir  directory containing the repos (default: current dir)
+#   branch    branch to update (default: master; falls back to main)
+#
+# Behaviour per repo:
+#   - on the branch already  -> fast-forward merge from origin
+#   - on another branch      -> updates local master without checkout
+#   - never creates merge commits; non-fast-forward cases are reported as failures
+
+set -uo pipefail
+
+ROOT="${1:-.}"
+BRANCH="${2:-master}"
+
+green=$'\e[32m'; yellow=$'\e[33m'; red=$'\e[31m'; reset=$'\e[0m'
+updated=(); skipped=(); failed=()
+
+for dir in "$ROOT"/*/; do
+  [[ -e "$dir/.git" ]] || continue
+  repo="$(basename "$dir")"
+  printf '→ %-40s' "$repo"
+
+  out=$(
+    cd "$dir" || exit 1
+    git fetch --prune --quiet origin || exit 2
+
+    b="$BRANCH"
+    if ! git show-ref --verify --quiet "refs/remotes/origin/$b"; then
+      if git show-ref --verify --quiet refs/remotes/origin/main; then
+        b=main
+      else
+        exit 3
+      fi
+    fi
+
+    current=$(git symbolic-ref --short -q HEAD || true)
+    if [[ "$current" == "$b" ]]; then
+      git merge --ff-only --quiet "origin/$b" || exit 4
+    elif git show-ref --verify --quiet "refs/heads/$b"; then
+      git fetch --quiet origin "$b:$b" || exit 4   # ff-only, no checkout needed
+    else
+      git branch --quiet --track "$b" "origin/$b" || exit 4
+    fi
+    echo "$b"
+  ) 2>&1
+  rc=$?
+
+  case $rc in
+    0) echo "${green}updated ($(tail -n1 <<<"$out"))${reset}"; updated+=("$repo") ;;
+    3) echo "${yellow}skipped (no $BRANCH/main on origin)${reset}"; skipped+=("$repo") ;;
+    *) echo "${red}failed${reset}"
+       sed 's/^/    /' <<<"$out" | tail -n 5
+       failed+=("$repo") ;;
+  esac
+done
+
+echo
+echo "Updated: ${#updated[@]}  Skipped: ${#skipped[@]}  Failed: ${#failed[@]}"
+(( ${#failed[@]} )) && printf '  %s\n' "${failed[@]}" && exit 1
+exit 0

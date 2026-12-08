@@ -29,6 +29,11 @@ local opts = {
         "luacheck",     -- Lua linting
         "prettier",     -- Formatter
 
+        -- Enabled from lua/core/lsp.lua. Mason names differ from the lsp config names.
+        "pyright",
+        "json-lsp",
+        "yaml-language-server",
+
         -- Additional useful tools
         "delve",          -- Go debugger
         "shfmt",          -- Shell formatter
@@ -94,6 +99,9 @@ local bins = {
     "eslint_d",
     "luacheck",
     "prettier",
+    "pyright-langserver",
+    "vscode-json-language-server",
+    "yaml-language-server",
     "dlv",
     "shfmt",
     "shellcheck",

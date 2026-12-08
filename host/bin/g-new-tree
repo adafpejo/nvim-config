@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+
+set -e
+
+# Get current branch name
+branch=$(git branch --show-current) || return
+
+if [ -z "$branch" ]; then
+  echo "Not on a branch (detached HEAD). Aborting."
+  exit 1
+fi
+
+# Find parent branch by closest merge-base
+parent=$(git for-each-ref --format='%(refname:short)' refs/heads/ \
+    | grep -v "^$branch$" \
+    | while read b; do
+        echo "$(git merge-base $branch $b) $b"
+      done \
+    | sort -r \
+    | head -n1 \
+    | awk '{print $2}')
+
+# Sanitize directory name (optional but safe)
+dir=$(echo "$branch" | tr '/' '-')
+
+# Check if directory already exists
+if [ -d "../$dir" ]; then
+  echo "Directory ../$dir already exists."
+  exit 1
+fi
+
+echo "Parent branch detected: $parent"
+
+git switch "$parent"
+
+# Create worktree
+git worktree add "../$dir" "$branch"
+
+echo "Worktree created at ../$dir"
+
+# Change directory
+cd "../$dir"
+
+exec "$SHELL"

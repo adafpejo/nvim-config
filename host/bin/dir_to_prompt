@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+
+# Usage: ./concat_to_promo.sh [directory]
+# Default directory is current directory (.)
+# Concatenates content of all regular files in the given directory into one file named "promo"
+
+DIR="${1:-.}"
+
+if [ ! -d "$DIR" ]; then
+  echo "Error: '$DIR' is not a directory" >&2
+  exit 1
+fi
+
+OUTPUT="promo"
+
+# Clear / create the output file
+> "$OUTPUT"
+
+# Iterate over files (non-recursive, only regular files)
+for file in "$DIR"/*; do
+  # Skip if no matches (glob fails)
+  [ -e "$file" ] || continue
+
+  if [ -f "$file" ]; then
+    # Optional: add a header with the filename
+    echo "===== $(basename "$file") =====" >> "$OUTPUT"
+    cat "$file" >> "$OUTPUT"
+    echo -e "\n" >> "$OUTPUT"
+  fi
+done
+
+echo "Done. All file contents concatenated into: $OUTPUT"
+echo "Processed directory: $DIR"

@@ -16,9 +16,6 @@ local servers = {
     "ts-ls",
     "html-ls",
     "css-ls",
-    "ejs_ls",
-    "jinja-lsp",
-
     -- go
     "gopls",
     -- "golangci-lint-langserver",
@@ -43,6 +40,7 @@ end
 
 vim.lsp.enable(servers)
 vim.lsp.config('yamlls', {
+    cmd = { "yaml-language-server", "--stdio" },
     settings = {
         yaml = {
             schemas = {

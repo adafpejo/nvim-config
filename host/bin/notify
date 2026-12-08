@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TITLE="${1:-}"
+terminal-notifier -message "$TITLE"

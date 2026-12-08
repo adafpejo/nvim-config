@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sleep "$1"
+sfx beep.opus
+notify "timer complete $1"
