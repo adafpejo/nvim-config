@@ -222,8 +222,13 @@ function Renderer:build(nodes)
       end
     end
     local detail = numstat_part .. letter_part
+    local shown = node.name
+    if node.reviewed then
+      shown = shown .. " ✓"
+      name_hl = "BSITreeReviewed"
+    end
 
-    local line_content = table.concat({ indent, arrow, icon, " ", node.name, detail })
+    local line_content = table.concat({ indent, arrow, icon, " ", shown, detail })
     table.insert(lines, line_content)
 
     if is_current then
@@ -236,7 +241,7 @@ function Renderer:build(nodes)
     local icon_start = arrow_end
     local icon_end = icon_start + #icon
     local name_start = icon_end + 1
-    local name_end = name_start + #node.name
+    local name_end = name_start + #shown
 
     if node.git_ignored then
       table.insert(highlights, {
@@ -613,8 +618,22 @@ function Tree:get_visible_nodes()
     return self._visible_nodes
   end
   local nodes = {}
+  local function keep(node)
+    if node.type == "file" then
+      return not self:_review_hidden(node)
+    end
+    if node.type ~= "directory" then
+      return true
+    end
+    for _, child in ipairs(node.children or {}) do
+      if keep(child) then
+        return true
+      end
+    end
+    return false
+  end
   local function walk(node)
-    if node.type ~= "root" then
+    if node.type ~= "root" and keep(node) then
       table.insert(nodes, node)
     end
     if (node.type == "directory" or node.type == "root") and node.expanded and node.children then
@@ -633,6 +652,18 @@ function Tree:render(opts)
   if not self.bufnr or not vim.api.nvim_buf_is_valid(self.bufnr) then
     return
   end
+  if self._bsigit and not self._review then
+    self.visible_nodes = self._bsigit_nodes or {}
+    self.renderer:render(self.bufnr, self.visible_nodes, self.winid)
+    local keep = self.git_view
+    self.git_view = true
+    self:_apply_width()
+    self.git_view = keep
+    if self._bsigit_bar and self.winid and vim.api.nvim_win_is_valid(self.winid) then
+      vim.wo[self.winid].winbar = self._bsigit_bar
+    end
+    return
+  end
   local skip_width = opts and opts.skip_width or false
   self._width_gen = (self._width_gen or 0) + 1
   local gen = self._width_gen
@@ -646,6 +677,7 @@ function Tree:render(opts)
   end
   self._last_render_ms = now
 
+  self:_stamp_reviewed()
   self.visible_nodes = self:get_visible_nodes()
   local built = self.renderer:render(self.bufnr, self.visible_nodes, self.winid)
   self._last_lines = built and built.lines or {}
@@ -678,8 +710,21 @@ function Tree:_apply_width()
     return
   end
   local min, max = self:_width_bounds()
+  if self.git_view or self._bsi_placed then
+    local w = min
+    local frame = math.max(min, (vim.o.columns or 120) - 1)
+    if w > frame then
+      w = frame
+    end
+    self._width_applied = w
+    if vim.api.nvim_win_get_width(self.winid) ~= w then
+      vim.api.nvim_win_set_width(self.winid, w)
+    end
+    return
+  end
   local needed = M.needed_width(self._last_lines or {})
   local w = M.clamped_width(needed, min, max)
+  self._width_applied = w
   if vim.api.nvim_win_get_width(self.winid) ~= w then
     vim.api.nvim_win_set_width(self.winid, w)
   end
@@ -691,7 +736,11 @@ function Tree:nudge_width(delta)
     return
   end
   local min = select(1, self:_width_bounds())
-  local cap = math.max(min, (vim.o.columns or 120) - 1)
+  local frame = math.max(min, (vim.o.columns or 120) - 1)
+  local cap = math.min(140, frame)
+  if self._bsi_horizontal then
+    cap = math.min(cap, 120)
+  end
   local cur = vim.api.nvim_win_get_width(self.winid)
   local w = cur + (delta or 0)
   if w < min then
@@ -700,6 +749,7 @@ function Tree:nudge_width(delta)
   if w > cap then
     w = cap
   end
+  self._width_applied = w
   if cur ~= w then
     vim.api.nvim_win_set_width(self.winid, w)
   end
@@ -727,12 +777,212 @@ function Tree:_update_winbar()
     else
       title = title .. " · changes"
     end
+    if type(review) == "table" and review.iid then
+      local total, done = 0, 0
+      local function count(node)
+        if node.type == "file" then
+          total = total + 1
+          if review.marks and review.marks[self:_review_rel(node.path)] then
+            done = done + 1
+          end
+        end
+        for _, child in ipairs(node.children or {}) do
+          count(child)
+        end
+      end
+      if self.state and self.state.root then
+        count(self.state.root)
+      end
+      if total > 0 then
+        title = title .. "  " .. tostring(done) .. "/" .. tostring(total)
+      end
+    end
   end
   if self._refreshing then
     title = title .. " (refreshing...)"
   end
   vim.api.nvim_set_hl(0, "BSITreeTitle", { fg = "#3EFFDC", bold = true })
+  vim.api.nvim_set_hl(0, "BSITreeReviewed", { fg = "#565f89", italic = true })
   vim.wo[self.winid].winbar = "%#BSITreeTitle# " .. title
+end
+
+function Tree:_review_rel(path)
+  local root = (self.root_path or ""):gsub("/+$", "")
+  local abs = (path or ""):gsub("/+$", "")
+  if root ~= "" and abs:sub(1, #root + 1) == root .. "/" then
+    return abs:sub(#root + 2)
+  end
+  return abs
+end
+
+function Tree:_review_hidden(node)
+  local review = self._review
+  if type(review) ~= "table" or not review.hide or not review.marks or not node or node.type ~= "file" then
+    return false
+  end
+  return review.marks[self:_review_rel(node.path)] ~= nil
+end
+
+function Tree:_review_counts()
+  local counts = {}
+  local function walk(node)
+    if node.type == "file" and node.path then
+      local stat = node.git_numstat or {}
+      counts[self:_review_rel(node.path)] = {
+        added = tonumber(stat.added) or 0,
+        deleted = tonumber(stat.deleted) or 0,
+      }
+    end
+    for _, child in ipairs(node.children or {}) do
+      walk(child)
+    end
+  end
+  if self.state and self.state.root then
+    walk(self.state.root)
+  end
+  return counts
+end
+
+function Tree:_apply_review_marks()
+  local review = self._review
+  if type(review) ~= "table" or not review.iid or not review.project or review.project == "" then
+    return
+  end
+  local counts = self:_review_counts()
+  review._counts = counts
+  review.marks = require("glabui.marks").load(review.project, review.iid, counts)
+end
+
+function Tree:_stamp_reviewed()
+  local review = self._review
+  local function walk(node)
+    if node.type == "file" then
+      local on = type(review) == "table"
+        and review.marks
+        and review.marks[self:_review_rel(node.path)] ~= nil
+      node.reviewed = on and true or nil
+    end
+    for _, child in ipairs(node.children or {}) do
+      walk(child)
+    end
+  end
+  if self.state and self.state.root then
+    walk(self.state.root)
+  end
+end
+
+function Tree:_fold_reviewed()
+  local review = self._review
+  if type(review) ~= "table" or not review.iid or not review.marks then
+    return
+  end
+  local function marked(node)
+    if node.type == "file" then
+      return review.marks[self:_review_rel(node.path)] ~= nil
+    end
+    local files = 0
+    for _, child in ipairs(node.children or {}) do
+      if child.type == "file" or child.type == "directory" then
+        files = files + 1
+        if not marked(child) then
+          return false
+        end
+      end
+    end
+    return files > 0
+  end
+  local function fold(node)
+    if node.type == "directory" and node.expanded and marked(node) then
+      node.expanded = false
+      self._visible_dirty = true
+    end
+    if node.expanded then
+      for _, child in ipairs(node.children or {}) do
+        fold(child)
+      end
+    end
+  end
+  if self.state and self.state.root then
+    fold(self.state.root)
+  end
+end
+
+function Tree:toggle_reviewed()
+  local review = self._review
+  if type(review) ~= "table" or not review.iid then
+    return
+  end
+  local path = diff_panel.file_at(self)
+  if not path or path == "" then
+    return
+  end
+  local rel = self:_review_rel(path)
+  local counts = self:_review_counts()
+  review._counts = counts
+  if type(counts[rel]) ~= "table" then
+    return
+  end
+  if type(review.on_mark) == "function" then
+    review.marks = review.on_mark(rel, counts[rel]) or review.marks
+  elseif review.project and review.project ~= "" then
+    review.marks = require("glabui.marks").toggle(review.project, review.iid, rel, counts, review.marks)
+  else
+    review.marks = review.marks or {}
+    if review.marks[rel] then
+      review.marks[rel] = nil
+    else
+      review.marks[rel] = counts[rel]
+    end
+  end
+  self:_fold_reviewed()
+  self._visible_dirty = true
+  self:render()
+  self:_update_winbar()
+end
+
+function Tree:toggle_hide_reviewed()
+  local review = self._review
+  if type(review) ~= "table" or not review.iid then
+    return
+  end
+  review.hide = not review.hide
+  self._visible_dirty = true
+  self:render()
+  self:_update_winbar()
+end
+
+function Tree:restore_list_keys()
+  if not self.bufnr or not vim.api.nvim_buf_is_valid(self.bufnr) then
+    return
+  end
+  for _, lhs in ipairs({ "j", "k", "l", "<Tab>", "<S-Tab>", "e", "/", "g", "r" }) do
+    pcall(vim.keymap.del, "n", lhs, { buffer = self.bufnr })
+  end
+  local function map(lhs, rhs, desc)
+    vim.keymap.set("n", lhs, rhs, { buffer = self.bufnr, silent = true, desc = desc })
+  end
+  map("q", function()
+    if self.git_view or self._bsi_a or self._bsi_b then
+      diff_panel.quit(self)
+      return
+    end
+    safe_close_win(vim.api.nvim_get_current_win())
+  end, "Close")
+  map("<CR>", function()
+    self:toggle()
+  end, "Toggle / Expand directory")
+  map("o", function()
+    self:_open_system()
+  end, "Open with system default app")
+  map("d", function()
+    self:_delete_node()
+  end, "Delete file or directory")
+  map("h", function()
+    self:toggle_show_ignored()
+  end, "Toggle ignored dirs")
+  map("r", function()
+    self:rename_or_move()
+  end, "Rename / Move")
 end
 
 function Tree:open()
@@ -1046,6 +1296,8 @@ function Tree:_load_git_view()
       end
       self._refreshing = false
       self._visible_dirty = true
+      self:_apply_review_marks()
+      self:_fold_reviewed()
       if self.bufnr and vim.api.nvim_buf_is_valid(self.bufnr) then
         self:render(render_opts)
       end
@@ -1368,6 +1620,99 @@ function Tree:_edit_in_editor(path)
   end
 end
 
+function Tree:_node_parent(node)
+  if not node or not self.state or not self.state.root then
+    return nil
+  end
+  local found
+  local function walk(current)
+    for _, child in ipairs(current.children or {}) do
+      if child == node then
+        found = current
+        return true
+      end
+      if walk(child) then
+        return true
+      end
+    end
+  end
+  walk(self.state.root)
+  return found
+end
+
+function Tree:_cursor_to_node(node)
+  if not node or not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
+    return
+  end
+  for i, item in ipairs(self.visible_nodes or {}) do
+    if item == node then
+      pcall(vim.api.nvim_win_set_cursor, self.winid, { i, 0 })
+      return
+    end
+  end
+end
+
+function Tree:_collapsed_ancestor(path)
+  if not path or path == "" or not self.state or not self.state.root then
+    return nil
+  end
+  local found
+  local function walk(node, hidden)
+    if node.type == "directory" and not node.expanded and not hidden then
+      hidden = node
+    end
+    if node.type == "file" and node.path == path then
+      found = hidden
+      return true
+    end
+    for _, child in ipairs(node.children or {}) do
+      if walk(child, hidden) then
+        return true
+      end
+    end
+  end
+  walk(self.state.root, nil)
+  return found
+end
+
+function Tree:fold_dir()
+  if not self.git_view or not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
+    return
+  end
+  local row = vim.api.nvim_win_get_cursor(self.winid)[1]
+  local node = (self.visible_nodes or {})[row]
+  if not node then
+    return
+  end
+  local target = node
+  if node.type ~= "directory" or not node.expanded then
+    target = self:_node_parent(node)
+  end
+  if not target or target.type ~= "directory" then
+    return
+  end
+  target.expanded = false
+  self._visible_dirty = true
+  self:render()
+  self:_cursor_to_node(target)
+end
+
+function Tree:unfold_dir()
+  if not self.git_view or not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
+    return false
+  end
+  local row = vim.api.nvim_win_get_cursor(self.winid)[1]
+  local node = (self.visible_nodes or {})[row]
+  if not node or node.type ~= "directory" or node.expanded then
+    return false
+  end
+  node.expanded = true
+  self._visible_dirty = true
+  self:render()
+  self:_cursor_to_node(node)
+  return true
+end
+
 function Tree:_bind_git_keys()
   if not self.git_view or self._git_keys_bound or not self.bufnr or not vim.api.nvim_buf_is_valid(self.bufnr) then
     return
@@ -1397,7 +1742,31 @@ function Tree:_bind_git_keys()
   vim.keymap.set("n", "d", function()
     diff_panel.discard(self)
   end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Discard file changes" })
+  vim.keymap.set("n", "H", function()
+    diff_panel.layout(self, true)
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Stack diff" })
+  vim.keymap.set("n", "V", function()
+    diff_panel.layout(self, false)
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Side-by-side diff" })
+  vim.keymap.set("n", "h", function()
+    self:fold_dir()
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Fold directory" })
+  vim.keymap.set("n", "zc", function()
+    self:fold_dir()
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Fold directory" })
+  vim.keymap.set("n", "zo", function()
+    self:unfold_dir()
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Unfold directory" })
+  vim.keymap.set("n", "m", function()
+    self:toggle_reviewed()
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Mark file reviewed" })
+  vim.keymap.set("n", "M", function()
+    self:toggle_hide_reviewed()
+  end, { buffer = self.bufnr, silent = true, nowait = true, desc = "Tree: Hide reviewed files" })
   vim.keymap.set("n", "l", function()
+    if self:unfold_dir() then
+      return
+    end
     if not self.winid or not vim.api.nvim_win_is_valid(self.winid) then
       return
     end
@@ -1456,6 +1825,13 @@ function Tree:_select_git_change()
         pick = i
         break
       end
+    end
+  end
+  if not pick and want and want ~= "" then
+    local dir = self:_collapsed_ancestor(want)
+    if dir then
+      self:_cursor_to_node(dir)
+      return
     end
   end
   if not pick then
@@ -2569,6 +2945,14 @@ function M.open_mr_review(spec)
     head = spec.head,
     head_label = spec.head_label or "MR",
     base_label = spec.base_label or "BASE",
+    iid = spec.iid,
+    project = spec.project,
+    diff_refs = spec.diff_refs,
+    comments = spec.comments,
+    marks = spec.marks,
+    on_mark = spec.on_mark,
+    on_comment = spec.on_comment,
+    on_close = spec.on_close,
   }
   local root = vim.fn.resolve(vim.fn.fnamemodify(spec.root, ":p")):gsub("/+$", "")
   local function arm(tree)

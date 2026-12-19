@@ -107,6 +107,24 @@ describe("bsi.git.range", function()
     assert.is_truthy(table.concat(notes, "\n"):find("read-only", 1, true))
     assert.equals("DIRTY", table.concat(vim.fn.readfile(tmp .. "/a.txt"), "\n"))
     assert.is_not_nil(tree._review)
+    tree._review.iid = 7
+    tree._review.project = "marks-test"
+    local got
+    tree._review.on_comment = function(where)
+      got = where
+    end
+    panel.comment_line(tree, tree._bsi_a)
+    assert.equals("new", got.side)
+    assert.is_truthy(got.path:find("a.txt", 1, true))
+    tree:toggle_reviewed()
+    local marked = vim.wo[tree.winid].winbar or ""
+    assert.is_truthy(marked:find("1/", 1, true))
+    local closed = false
+    tree._review.on_close = function()
+      closed = true
+    end
+    panel.quit(tree)
+    assert.is_true(closed)
   end)
 
   it("returns the diff between two commits and ignores the worktree", function()

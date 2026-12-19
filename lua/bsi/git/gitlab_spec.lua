@@ -348,4 +348,110 @@ describe("bsi.git.gitlab", function()
     assert.equals("Job succeeded", trace.lines[8].text)
     assert.equals("", trace.lines[8].role)
   end)
+
+  it("parses issues, diff refs, and a line discussion", function()
+    assert.is_truthy(gitlab.issues_path("group/sub/repo"):find("/issues?state=opened", 1, true))
+    assert.is_truthy(gitlab.project_pipelines_path("group/sub/repo"):find("/pipelines?per_page=20", 1, true))
+    local issues = gitlab.parse_issues(vim.json.encode({
+      {
+        iid = 3,
+        title = "Broken build",
+        description = "See the log",
+        updated_at = "2026-04-01T00:00:00.000Z",
+        web_url = "https://gitlab.example.com/group/repo/-/issues/3",
+        author = { username = "ann" },
+      },
+    }))
+    assert.equals(3, issues[1].iid)
+    assert.equals("Broken build", issues[1].title)
+    assert.equals("ann", issues[1].author)
+    assert.equals("See the log", issues[1].description)
+    assert.is_truthy(gitlab.issue_path("group/sub/repo", 3):find("/issues/3", 1, true))
+    local issue = gitlab.parse_issue(vim.json.encode({
+      iid = 3,
+      title = "Broken build",
+      description = "See the log",
+      updated_at = "2026-04-01T00:00:00.000Z",
+      web_url = "https://gitlab.example.com/group/repo/-/issues/3",
+      author = { username = "ann" },
+    }))
+    assert.equals(3, issue.iid)
+    assert.equals("Broken build", issue.title)
+    assert.equals("ann", issue.author)
+    assert.equals("See the log", issue.description)
+    local mr = gitlab.parse_mr(vim.json.encode({
+      iid = 42,
+      title = "Add thing",
+      diff_refs = {
+        base_sha = "aaa",
+        start_sha = "bbb",
+        head_sha = "ccc",
+      },
+    }))
+    assert.equals("aaa", mr.diff_refs.base_sha)
+    assert.equals("bbb", mr.diff_refs.start_sha)
+    assert.equals("ccc", mr.diff_refs.head_sha)
+    local labeled = gitlab.parse_mr(vim.json.encode({
+      iid = 42,
+      title = "Add thing",
+      labels = { "bug" },
+      assignees = { { id = 3, username = "ann" } },
+      milestone = { id = 9, title = "v1" },
+    }))
+    assert.equals("bug", labeled.labels[1])
+    assert.equals(3, labeled.assignee_ids[1])
+    assert.equals("v1", labeled.milestone)
+    assert.equals(9, labeled.milestone_id)
+    assert.equals("bug", gitlab.parse_labels(vim.json.encode({ { name = "bug" } }))[1].name)
+    assert.equals(3, gitlab.parse_members(vim.json.encode({ { id = 3, username = "ann" } }))[1].id)
+    local summary = gitlab.summarize_discussions(vim.json.encode({
+      {
+        notes = {
+          {
+            id = 5,
+            system = false,
+            body = "here",
+            author = { username = "ann" },
+            created_at = "2026-04-02",
+            position = {
+              old_path = "a.lua",
+              new_path = "a.lua",
+              old_line = nil,
+              new_line = 12,
+            },
+          },
+        },
+      },
+    }))
+    assert.equals("a.lua", summary.items[1].position.new_path)
+    assert.equals(12, summary.items[1].position.new_line)
+    assert.is_nil(summary.items[1].position.old_line)
+    local body = gitlab.discussion_body("look", {
+      base_sha = "aaa",
+      start_sha = "bbb",
+      head_sha = "ccc",
+      new_path = "a.lua",
+      new_line = 12,
+    })
+    local sent = vim.json.decode(body)
+    assert.equals("look", sent.body)
+    assert.equals("text", sent.position.position_type)
+    assert.equals(12, sent.position.new_line)
+    assert.equals("a.lua", sent.position.old_path)
+    assert.is_nil(gitlab.discussion_body("  ", {
+      base_sha = "a",
+      start_sha = "b",
+      head_sha = "c",
+      new_line = 1,
+      new_path = "a",
+    }))
+    local posted = gitlab.parse_discussion(vim.json.encode({
+      id = "disc",
+      notes = {
+        { id = 8, body = "look", created_at = "2026-04-02", author = { username = "ann" } },
+      },
+    }))
+    assert.equals("look", posted.text)
+    assert.equals("ann", posted.author)
+  end)
 end)

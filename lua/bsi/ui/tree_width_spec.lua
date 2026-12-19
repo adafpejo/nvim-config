@@ -59,6 +59,19 @@ describe("bsi.ui.tree width", function()
     assert.equals(97, vim.api.nvim_win_get_width(win))
   end)
 
+  it("manual resize stops at 140", function()
+    vim.o.columns = 500
+    local t = tree_on_win()
+    vim.api.nvim_win_set_width(win, 138)
+    t:nudge_width(3)
+    assert.equals(140, vim.api.nvim_win_get_width(win))
+    t:nudge_width(3)
+    assert.equals(140, vim.api.nvim_win_get_width(win))
+    vim.api.nvim_win_set_width(win, 200)
+    t:nudge_width(3)
+    assert.equals(140, vim.api.nvim_win_get_width(win))
+  end)
+
   it("auto-fits again after a content re-render", function()
     vim.o.columns = 120
     local t = tree_on_win()

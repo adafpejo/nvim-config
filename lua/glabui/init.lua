@@ -140,29 +140,132 @@ function M.discover(cb)
   gitlab.discover(cb)
 end
 
-function M.review(ctx, mr)
+function M.review(ctx, mr, hooks)
+  local auth = review_auth
+  review_auth = nil
+  if type(auth) == "table" then
+    ctx = {
+      root = ctx and ctx.root or "",
+      host = auth.host,
+      project = auth.project,
+      token = auth.token,
+    }
+  end
   if not ctx or not ctx.root or ctx.root == "" or type(mr) ~= "table" then
     vim.notify("Missing merge request", vim.log.levels.WARN)
     return
   end
   vim.notify("Fetching !" .. tostring(mr.iid), vim.log.levels.INFO)
-  require("bsi.git.range").resolve_mr(ctx.root, mr, function(spec, err)
-    if not spec then
-      vim.notify(err or "Failed to fetch merge request", vim.log.levels.ERROR)
-      return
-    end
-    local base_label = mr.target_branch
+  local pending = 2
+  local fresh
+  local comments
+  local function open_with(spec)
+    local picked = fresh or mr
+    local base_label = picked.target_branch
     if not base_label or base_label == "" then
       base_label = "BASE"
+    end
+    local inline = {}
+    for _, item in ipairs((comments and comments.items) or {}) do
+      if item.position then
+        inline[#inline + 1] = item
+      end
+    end
+    local project = ctx.project or ""
+    local marks = {}
+    if project ~= "" then
+      marks = require("glabui.marks").load(project, picked.iid, nil)
     end
     require("bsi.ui.tree").open_mr_review({
       root = ctx.root,
       base = spec.base,
       head = spec.head,
-      head_label = "!" .. tostring(mr.iid),
+      head_label = "!" .. tostring(picked.iid),
       base_label = base_label,
+      iid = picked.iid,
+      project = project,
+      diff_refs = picked.diff_refs,
+      comments = inline,
+      marks = marks,
+      on_close = function()
+        if type(hooks) == "table" and type(hooks.on_close) == "function" then
+          hooks.on_close(picked)
+          return
+        end
+        return_iid = picked.iid
+        M.open()
+      end,
+      on_comment = function(where)
+        local refs = picked.diff_refs
+        if type(refs) ~= "table" or refs.base_sha == "" or refs.start_sha == "" or refs.head_sha == "" then
+          vim.notify("Merge request has no diff refs", vim.log.levels.WARN)
+          return
+        end
+        local old_path = where.old_path or ""
+        if old_path == "" then
+          old_path = where.path or ""
+        end
+        local position = {
+          base_sha = refs.base_sha,
+          start_sha = refs.start_sha,
+          head_sha = refs.head_sha,
+          old_path = old_path,
+          new_path = where.path or old_path,
+        }
+        if where.side == "old" then
+          position.old_line = where.line
+        else
+          position.new_line = where.line
+        end
+        local buf = comment.open(ctx, picked.iid, position, function(text)
+          local tree = require("bsi.ui.tree")._visible_tree()
+          if not tree or not tree._review or tree._review.iid ~= picked.iid then
+            return
+          end
+          local list = tree._review.comments or {}
+          list[#list + 1] = { text = text, position = position }
+          tree._review.comments = list
+          require("bsi.ui.bsi_diff_view_panel").show_comments(tree)
+        end)
+        if buf then
+          comment.focus_split(buf)
+        end
+      end,
     })
-  end)
+  end
+  local function fetched(spec, err)
+    if not spec then
+      vim.notify(err or "Failed to fetch merge request", vim.log.levels.ERROR)
+      return
+    end
+    if not ctx.host or ctx.host == "" or not ctx.token or ctx.token == "" or not ctx.project or ctx.project == "" then
+      open_with(spec)
+      return
+    end
+    local function done_one()
+      pending = pending - 1
+      if pending > 0 then
+        return
+      end
+      open_with(spec)
+    end
+    gitlab.request(ctx, gitlab.mr_path(ctx.project, mr.iid), function(body)
+      if body then
+        local parsed = gitlab.parse_mr(body)
+        if parsed then
+          fresh = parsed
+        end
+      end
+      done_one()
+    end)
+    gitlab.request(ctx, gitlab.discussions_path(ctx.project, mr.iid), function(body)
+      if body then
+        comments = gitlab.summarize_discussions(body)
+      end
+      done_one()
+    end)
+  end
+  require("bsi.git.range").resolve_mr(ctx.root, mr, fetched)
 end
 
 function M.draft_summary(ctx, mr, cb)
@@ -182,11 +285,19 @@ function M.draft_summary(ctx, mr, cb)
   end)
 end
 
+local function tab_name()
+  return view.tab(state or {})
+end
+
+local function list_rows()
+  return view.rows(state or {})
+end
+
 local function selected_mr()
-  if not state then
+  if not state or tab_name() ~= "mrs" then
     return nil
   end
-  return (state.mrs or {})[state.selected or 1]
+  return list_rows()[state.selected or 1]
 end
 
 local function composing()
@@ -204,14 +315,54 @@ local function review_target()
   return selected_mr()
 end
 
+local return_iid
+local tab_gen = 0
+local review_auth
+
+local function start_branch_review()
+  local row = list_rows()[state and state.selected or 1]
+  if not row or not row.sha or row.sha == "" or not session.root or session.root == "" then
+    return
+  end
+  local root = session.root
+  local name = row.name or row.sha
+  local sha = row.sha
+  M.close()
+  require("bsi.git.branch").merge_base(root, sha, function(info, err)
+    if not info then
+      vim.notify(err or "No base branch", vim.log.levels.WARN)
+      return
+    end
+    require("bsi.ui.tree").open_mr_review({
+      root = root,
+      base = info.base,
+      head = sha,
+      head_label = name,
+      base_label = info.label,
+    })
+  end)
+end
+
 local function start_review()
   if composing() then
+    return
+  end
+  if tab_name() == "branches" then
+    start_branch_review()
+    return
+  end
+  if tab_name() ~= "mrs" then
     return
   end
   local mr = review_target()
   if not mr or not session.root or session.root == "" then
     return
   end
+  review_auth = {
+    host = session.host,
+    project = session.project,
+    token = session.token,
+  }
   local ctx = {
     root = session.root,
     host = session.host,
@@ -219,14 +370,27 @@ local function start_review()
   local picked = mr
   M.close()
   M.review(ctx, picked)
+  review_auth = nil
 end
 
 local function open_browser()
   if composing() or not state then
     return
   end
-  local mr = review_target()
-  local url = mr and mr.web_url or ""
+  local url = ""
+  local tab = tab_name()
+  if tab == "issues" then
+    local row = list_rows()[state.selected or 1]
+    url = row and row.web_url or ""
+  elseif tab == "pipes" then
+    local row = list_rows()[state.selected or 1]
+    if row and row.id and session.host and session.host ~= "" and session.project and session.project ~= "" then
+      url = "https://" .. session.host .. "/" .. session.project .. "/-/pipelines/" .. tostring(row.id)
+    end
+  else
+    local mr = review_target()
+    url = mr and mr.web_url or ""
+  end
   if url == "" then
     vim.notify("No merge request url", vim.log.levels.WARN)
     return
@@ -483,7 +647,7 @@ function M.open_detail(mr)
 end
 
 local function move_mr(delta)
-  local n = state and #(state.mrs or {}) or 0
+  local n = #list_rows()
   if composing() or not state or n == 0 then
     return
   end
@@ -778,7 +942,7 @@ local function show_file(mr, fields)
 end
 
 local function begin_summary(force)
-  if composing() or not state or not alive() then
+  if composing() or not state or not alive() or tab_name() ~= "mrs" then
     return
   end
   local mr = review_target()
@@ -1088,7 +1252,7 @@ local function submit_comment()
 end
 
 local function begin_comment()
-  if composing() or not state or not alive() then
+  if composing() or not state or not alive() or tab_name() ~= "mrs" then
     return
   end
   local mr = review_target()
@@ -1204,7 +1368,7 @@ local function edit_note()
 end
 
 local function show_notes()
-  if composing() or not state then
+  if composing() or not state or tab_name() ~= "mrs" then
     return
   end
   local mr = review_target()
@@ -1292,6 +1456,351 @@ local function read_note(delta)
   move_note(delta, delta < 0 and "end" or nil)
 end
 
+local TAB_ORDER = { "mrs", "issues", "pipes", "branches" }
+
+function M.step_tab(delta)
+  if composing() or not state or (state.focus or "side") ~= "side" then
+    return
+  end
+  local cur = tab_name()
+  local at = 1
+  for i, name in ipairs(TAB_ORDER) do
+    if name == cur then
+      at = i
+    end
+  end
+  at = ((at - 1 + delta) % #TAB_ORDER) + 1
+  state.tab = TAB_ORDER[at]
+  state.selected = 1
+  state.detail = nil
+  state.pipe = nil
+  state.focus = "side"
+  M.render()
+  M.ensure_tab()
+end
+
+function M.ensure_tab()
+  local tab = tab_name()
+  if not state or not alive() or tab == "mrs" then
+    return
+  end
+  if tab == "issues" and state.issues then
+    return
+  end
+  if tab == "pipes" and state.pipelines then
+    return
+  end
+  if tab == "branches" and state.branches then
+    return
+  end
+  if tab == "branches" then
+    if not state.root or state.root == "" then
+      return
+    end
+  elseif not session.project or session.project == "" then
+    return
+  end
+  tab_gen = tab_gen + 1
+  local ticket = tab_gen
+  state.loading = true
+  state.error = nil
+  M.render()
+  local function apply(rows, err)
+    if ticket ~= tab_gen or not alive() or not state or tab_name() ~= tab then
+      return
+    end
+    state.loading = false
+    if not rows then
+      state.error = err or "GitLab request failed"
+      rows = {}
+    end
+    if tab == "issues" then
+      state.issues = rows
+    elseif tab == "pipes" then
+      state.pipelines = rows
+    else
+      state.branches = rows
+    end
+    state.selected = 1
+    M.render()
+  end
+  if tab == "branches" then
+    require("bsi.git.branch").list(state.root, apply)
+    return
+  end
+  local path = gitlab.issues_path(session.project)
+  if tab == "pipes" then
+    path = gitlab.project_pipelines_path(session.project)
+  end
+  gitlab.request(session, path, function(body, reason)
+    if not body then
+      apply(nil, reason)
+      return
+    end
+    local parsed, err
+    if tab == "issues" then
+      parsed, err = gitlab.parse_issues(body)
+    else
+      parsed, err = gitlab.parse_pipelines(body)
+    end
+    if not parsed then
+      apply(nil, err)
+      return
+    end
+    apply(parsed)
+  end)
+end
+
+function M.prompt_filter()
+  if composing() or not state or (state.focus or "side") ~= "side" then
+    return
+  end
+  vim.ui.input({ prompt = "Filter: ", default = state.query or "" }, function(text)
+    if text == nil or not state then
+      return
+    end
+    state.query = text
+    state.selected = 1
+    M.render()
+  end)
+end
+
+function M.prompt_jump()
+  if composing() or not state or (state.focus or "side") ~= "side" then
+    return
+  end
+  vim.ui.input({ prompt = "Jump: " }, function(text)
+    if text == nil or text == "" or not state then
+      return
+    end
+    local want = text:gsub("^[#%!]", "")
+    local function find(rows)
+      for i, row in ipairs(rows) do
+        if tostring(row.iid or "") == want
+          or tostring(row.id or "") == want
+          or row.name == text
+          or row.name == want
+        then
+          return i
+        end
+      end
+    end
+    local at = find(list_rows())
+    if not at then
+      state.query = ""
+      at = find(list_rows())
+    end
+    if not at then
+      vim.notify("Not in the list", vim.log.levels.WARN)
+      M.render()
+      return
+    end
+    state.selected = at
+    M.render()
+  end)
+end
+
+local function focus_body()
+  state.focus = "body"
+  if body_win and vim.api.nvim_win_is_valid(body_win) and vim.api.nvim_get_current_win() ~= body_win then
+    vim.api.nvim_set_current_win(body_win)
+  end
+  M.render()
+end
+
+local function focus_side()
+  state.focus = "side"
+  if side_win and vim.api.nvim_win_is_valid(side_win) and vim.api.nvim_get_current_win() ~= side_win then
+    vim.api.nvim_set_current_win(side_win)
+  end
+  M.render()
+end
+
+local function open_pipeline()
+  local row = list_rows()[state.selected or 1]
+  if not state or not row or row.id == nil or not session.project or session.project == "" then
+    return
+  end
+  jobs_gen = jobs_gen + 1
+  local ticket = jobs_gen
+  local id = row.id
+  state.pipe = {
+    section = "jobs",
+    pipe = row,
+    job_at = 1,
+    jobs_loading = true,
+  }
+  focus_body()
+  gitlab.request(session, gitlab.jobs_path(session.project, id), function(body, reason)
+    if ticket ~= jobs_gen or not state or not state.pipe or not state.pipe.pipe or state.pipe.pipe.id ~= id then
+      return
+    end
+    state.pipe.jobs_loading = false
+    if not body then
+      state.pipe.jobs = {}
+      state.pipe.jobs_error = reason or "GitLab request failed"
+      M.render()
+      return
+    end
+    local jobs, err = gitlab.parse_jobs(body)
+    if not jobs then
+      state.pipe.jobs = {}
+      state.pipe.jobs_error = err or "Bad GitLab response"
+    else
+      state.pipe.jobs = jobs
+      state.pipe.jobs_error = nil
+    end
+    M.render()
+  end)
+end
+
+local function open_pipe_log()
+  local pipe_state = state and state.pipe
+  if not pipe_state or pipe_state.section ~= "jobs" then
+    return
+  end
+  local job = (pipe_state.jobs or {})[pipe_state.job_at or 1]
+  if not job or job.id == nil then
+    return
+  end
+  log_gen = log_gen + 1
+  local ticket = log_gen
+  local id = job.id
+  pipe_state.section = "log"
+  pipe_state.log = {
+    job_id = id,
+    name = job.name or "",
+    stage = job.stage or "",
+    status = job.status or "",
+    loading = true,
+  }
+  M.render()
+  gitlab.request(session, gitlab.job_trace_path(session.project, id), function(body, reason)
+    if ticket ~= log_gen or not state or not state.pipe or not state.pipe.log or state.pipe.log.job_id ~= id then
+      return
+    end
+    state.pipe.log.loading = false
+    if not body then
+      state.pipe.log.lines = {}
+      state.pipe.log.error = reason or "GitLab request failed"
+      M.render()
+      return
+    end
+    local trace = gitlab.trace_lines(body, session.token)
+    state.pipe.log.lines = trace.lines or {}
+    state.pipe.log.truncated = trace.truncated
+    state.pipe.log.error = nil
+    M.render()
+  end, { accept = "text/plain" })
+end
+
+local function move_pipe_job(delta)
+  local pipe_state = state and state.pipe
+  if not pipe_state then
+    return
+  end
+  local n = #(pipe_state.jobs or {})
+  if n == 0 then
+    return
+  end
+  local next_at = (pipe_state.job_at or 1) + delta
+  if next_at < 1 then
+    next_at = 1
+  end
+  if next_at > n then
+    next_at = n
+  end
+  pipe_state.job_at = next_at
+  M.render()
+end
+
+local function open_side_row()
+  local tab = tab_name()
+  if tab == "mrs" then
+    M.open_detail()
+    return
+  end
+  if tab == "pipes" then
+    open_pipeline()
+    return
+  end
+  focus_body()
+end
+
+local function pipe_back()
+  if not state or not state.pipe then
+    focus_side()
+    return
+  end
+  if state.pipe.section == "log" then
+    state.pipe.section = "jobs"
+    state.focus = "body"
+    M.render()
+    return
+  end
+  state.pipe = nil
+  focus_side()
+end
+
+local function body_step(delta)
+  local tab = tab_name()
+  if tab == "pipes" then
+    if state and state.pipe and state.pipe.section == "log" then
+      scroll_log(delta)
+      return
+    end
+    if state and state.pipe and state.pipe.section == "jobs" then
+      move_pipe_job(delta)
+      return
+    end
+    return
+  end
+  if tab == "issues" or tab == "branches" then
+    scroll_log(delta)
+    return
+  end
+  local section = state and state.detail and state.detail.section or "pipes"
+  if section == "log" then
+    scroll_log(delta)
+  elseif section == "jobs" then
+    move_job(delta)
+  elseif section == "notes" then
+    read_note(delta)
+  elseif section == "summary" or section == "files" then
+    move_file(delta)
+  else
+    move_pipe(delta)
+  end
+end
+
+local function body_back()
+  local tab = tab_name()
+  if tab == "pipes" then
+    pipe_back()
+    return
+  end
+  if tab == "issues" or tab == "branches" then
+    focus_side()
+    return
+  end
+  back()
+end
+
+local function body_open()
+  local tab = tab_name()
+  if tab == "pipes" then
+    open_pipe_log()
+    return
+  end
+  if tab ~= "mrs" then
+    return
+  end
+  if edit_selected() then
+    return
+  end
+  drill()
+end
+
 bind = function(target, kind)
   local function map(lhs, fn)
     vim.keymap.set("n", lhs, fn, { buffer = target, silent = true, nowait = true })
@@ -1325,55 +1834,27 @@ bind = function(target, kind)
     map("k", function()
       move_mr(-1)
     end)
-    map("l", function()
-      M.open_detail()
+    map("l", open_side_row)
+    map("<CR>", open_side_row)
+    map("<Tab>", function()
+      M.step_tab(1)
     end)
-    map("<CR>", function()
-      M.open_detail()
+    map("<S-Tab>", function()
+      M.step_tab(-1)
     end)
+    map("/", M.prompt_filter)
+    map("g", M.prompt_jump)
     map("h", M.render)
   else
     map("j", function()
-      local section = state and state.detail and state.detail.section or "pipes"
-      if section == "log" then
-        scroll_log(1)
-      elseif section == "jobs" then
-        move_job(1)
-      elseif section == "notes" then
-        read_note(1)
-      elseif section == "summary" or section == "files" then
-        move_file(1)
-      else
-        move_pipe(1)
-      end
+      body_step(1)
     end)
     map("k", function()
-      local section = state and state.detail and state.detail.section or "pipes"
-      if section == "log" then
-        scroll_log(-1)
-      elseif section == "jobs" then
-        move_job(-1)
-      elseif section == "notes" then
-        read_note(-1)
-      elseif section == "summary" or section == "files" then
-        move_file(-1)
-      else
-        move_pipe(-1)
-      end
+      body_step(-1)
     end)
-    map("h", back)
-    map("l", function()
-      if edit_selected() then
-        return
-      end
-      drill()
-    end)
-    map("<CR>", function()
-      if edit_selected() then
-        return
-      end
-      drill()
-    end)
+    map("h", body_back)
+    map("l", body_open)
+    map("<CR>", body_open)
   end
 end
 
@@ -1537,7 +2018,9 @@ function M.reload()
   local keep_detail = state and state.detail and state.detail.iid
   state = {
     focus = "side",
+    tab = "mrs",
     selected = 1,
+    query = "",
     loading = true,
     mrs = {},
     running = 0,
@@ -1589,6 +2072,18 @@ function M.reload()
       state.mrs = mrs
       state.running = gitlab.running_count(mrs)
       state.selected = 1
+      local want = return_iid
+      return_iid = nil
+      if want then
+        for i, item in ipairs(mrs) do
+          if item.iid == want then
+            state.selected = i
+            M.render()
+            M.open_detail(item)
+            return
+          end
+        end
+      end
       if keep_iid then
         for i, mr in ipairs(mrs) do
           if mr.iid == keep_iid then

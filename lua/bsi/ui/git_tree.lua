@@ -187,7 +187,9 @@ function M.apply_collapsed(node, collapsed)
 end
 
 local function status_of(root, done)
-  vim.system(amd.STATUS_CMD, {
+  local cmd = vim.list_extend({}, amd.STATUS_CMD)
+  cmd[#cmd + 1] = "--untracked-files=all"
+  vim.system(cmd, {
     cwd = root,
     text = true,
     timeout = 8000,

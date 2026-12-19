@@ -2,18 +2,37 @@
 
 ## Purpose
 
-Show open GitLab merge requests inside Neovim and review one of them in BsiDiffViewPanel. The modal is `lua/glabui`. Project identity, the API client, and the commit range live in `bsi.git` (`openspec/specs/git/gitlab/spec.md`). The modal does not approve, merge, or run jobs.
+Show the current GitLab project inside Neovim and review one merge request in BsiDiffViewPanel. The fullscreen view is `bsigit` (`lua/bsigit`): BSITree on the left and one BsiDiffViewPanel pane on the right. `<leader>gu`, `:GlabUI`, and `:BsiGit` open that view. `glabui.open` remains the floating modal in `lua/glabui`. Project identity, the API client, and the commit range live in `bsi.git` (`openspec/specs/git/gitlab/spec.md`). Neither view approves, merges, or runs jobs.
 
 ## Requirements
 
+### Requirement: bsigit fills the current tab
+
+`<leader>gu`, `:GlabUI`, and `:BsiGit` SHALL open `bsigit` for the current repository's GitLab project. The list SHALL be BSITree. The inspector SHALL be one BsiDiffViewPanel pane in the same tab. The list SHALL come from `bsi.git.gitlab`. `bsigit` MUST NOT parse the remote, encode the project path, or call `curl`. The token MUST NOT be written into a buffer. `Tab` and `Shift-Tab` SHALL switch merge requests, issues, pipelines, and branches. `d` SHALL open the existing merge request review, or a read-only branch range. `q` from that review SHALL return to the `bsigit` list. `r` SHALL load the list again. `e` on a merge request or an issue SHALL open a read-only field menu in the inspector. The menu SHALL list Title, Status, Target Branch, Assignees, Reviewers, Milestone, Labels, and Description for a merge request. Enter on Title SHALL ask for that one line. Enter on Status, Target Branch, Assignees, Reviewers, Milestone, or Labels SHALL open a choice list. Assignees, Reviewers, and Labels SHALL be multi-select. Status, Target Branch, and Milestone SHALL be single-select. The choices SHALL come from `bsi.git.gitlab`. Enter on Description SHALL open only that text. `<C-s>` on the menu SHALL send `PUT` through `bsi.git.gitlab` with the title, description, target branch, assignee ids, reviewer ids, labels, and milestone id. Draft status SHALL prefix the title with `Draft:`. An empty title SHALL NOT be sent. `q` SHALL close the menu without sending.
+
+#### Scenario: Fill the merge request from the field menu
+
+- **WHEN** the user presses `e` on a merge request
+- **THEN** the inspector shows a field menu and does not open the description for editing
+- **WHEN** the user chooses Draft and saves
+- **THEN** GitLab receives the title, the description, and the other selected fields
+- **AND** an empty title is not sent
+- **AND** the token is not in the buffer
+
+#### Scenario: q returns to the list
+
+- **WHEN** the user presses `q` in a review opened from `bsigit`
+- **THEN** the file diff closes
+- **AND** the `bsigit` list is shown again
+
 ### Requirement: The sidebar lists open merge requests
 
-`<leader>gu` and `:GlabUI` SHALL open a modal named glabui for the current repository's GitLab project. The modal SHALL be a sidebar and a content view. The list SHALL come from `bsi.git.gitlab`. The modal MUST NOT parse the remote, encode the project path, or call `curl`. The token MUST NOT be written into the modal. The current branch SHALL come from `bsi.git.gitlab`. When that branch is the source branch of an open merge request, the modal SHALL select it and open it in the content view. Otherwise the sidebar SHALL start focused. A branch that is only the target of a merge request SHALL NOT be opened. It SHALL show the host, project, open merge request count, and how many of those requests have an in-flight head pipeline. Each row SHALL show the head pipeline status, the iid, the draft state, and the title.
+`glabui.open` SHALL open a modal named glabui for the current repository's GitLab project. The modal SHALL be a sidebar and a content view. The list SHALL come from `bsi.git.gitlab`. The modal MUST NOT parse the remote, encode the project path, or call `curl`. The token MUST NOT be written into the modal. The current branch SHALL come from `bsi.git.gitlab`. When that branch is the source branch of an open merge request, the modal SHALL select it and open it in the content view. Otherwise the sidebar SHALL start focused. A branch that is only the target of a merge request SHALL NOT be opened. It SHALL show the host, project, open merge request count, and how many of those requests have an in-flight head pipeline. Each row SHALL show the head pipeline status, the iid, the draft state, and the title.
 
 #### Scenario: List open merge requests
 
 - **WHEN** the current repository has a GitLab origin and a token
-- **AND** the user presses `<leader>gu`
+- **AND** `glabui.open` runs
 - **THEN** the sidebar lists the open merge requests
 - **AND** the sidebar shows how many of those pipelines are running or pending
 - **AND** the token is not visible
@@ -110,6 +129,22 @@ Enter on a focused job SHALL show that job's trace from `bsi.git.gitlab`. ANSI s
 - **AND** the modal lists the open merge requests again
 - **AND** the previous job log is not shown
 
+### Requirement: The sidebar has project tabs
+
+The sidebar SHALL show the tabs merge requests, issues, pipelines, and branches. `Tab` and `Shift-Tab` SHALL switch tabs while the list is focused. Merge requests SHALL stay the first tab and SHALL keep the current keys. Issues SHALL list open issues from `bsi.git.gitlab`. Enter SHALL show the description. Pipelines SHALL list the project's pipelines, and Enter SHALL show that pipeline's jobs and then a job log with the same trace rendering as a merge request. Branches SHALL list local branches from `bsi.git.branch`. `/` SHALL filter the loaded rows. `g` SHALL jump to an iid or branch name already loaded. `o` SHALL open an issue or merge request `web_url`.
+
+#### Scenario: Switch to issues
+
+- **WHEN** the user presses `Tab` on the merge request list
+- **THEN** the sidebar lists open issues for this project
+- **AND** Enter shows the selected issue's description
+
+#### Scenario: Review a local branch
+
+- **WHEN** the user presses `d` on a branch
+- **THEN** BsiDiffViewPanel shows that branch tip on the left and its merge-base on the right
+- **AND** `d` in that diff does not change the file
+
 ### Requirement: d reviews the merge request in BsiDiffViewPanel
 
 `d` in the sidebar SHALL review the selected merge request. `d` in the content view SHALL review the merge request opened there. The modal SHALL close first. The shas SHALL come from `bsi.git.range`. The diff SHALL be the merge-base of the merge request head and the target branch. BsiDiffViewPanel SHALL show the merge request blob on the left and the merge-base blob on the right. `d` in that diff SHALL leave the worktree unchanged. `<leader>eg` and `<leader>egb` SHALL keep their own comparisons.
@@ -121,6 +156,12 @@ Enter on a focused job SHALL show that job's trace from `bsi.git.gitlab`. ANSI s
 - **AND** the diff shows the merge request blob on the left and the merge-base blob on the right
 - **AND** a dirty worktree copy of that file is not the left pane
 - **AND** `d` in the diff does not change the file
+
+#### Scenario: q returns to the merge request
+
+- **WHEN** the user presses `q` in that review
+- **THEN** the diff closes
+- **AND** the modal opens on that merge request
 
 ### Requirement: s keeps a local summary until Update is applied
 

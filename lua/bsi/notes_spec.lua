@@ -22,18 +22,44 @@ describe("bsi.notes", function()
     assert.are.equal(root .. "/2026-11/09-15/week.md", path)
   end)
 
-  it("keeps month-crossing days in the Monday month folder", function()
+  it("stores a month-crossing day in that day's month", function()
     local path = notes.note_path(root, "day", 0, on(2026, 12, 1))
-    assert.are.equal(root .. "/2026-11/30-06/01.md", path)
+    assert.are.equal(root .. "/2026-12/30-06/01.md", path)
+
+    path = notes.note_path(root, "day", 0, on(2026, 12, 6))
+    assert.are.equal(root .. "/2026-12/30-06/06.md", path)
 
     path = notes.note_path(root, "day", 0, on(2026, 11, 30))
     assert.are.equal(root .. "/2026-11/30-06/30.md", path)
 
+    path = notes.note_path(root, "week", 0, on(2026, 12, 1))
+    assert.are.equal(root .. "/2026-11/30-06/week.md", path)
+
     path = notes.note_path(root, "day", 0, on(2027, 1, 3))
-    assert.are.equal(root .. "/2026-12/28-03/03.md", path)
+    assert.are.equal(root .. "/2027-01/28-03/03.md", path)
 
     path = notes.note_path(root, "day", -1, on(2027, 1, 1))
     assert.are.equal(root .. "/2026-12/28-03/31.md", path)
+  end)
+
+  it("puts the first week of a month in that month", function()
+    local path = notes.note_path(root, "day", 0, on(2026, 1, 1))
+    assert.are.equal(root .. "/2026-01/29-04/01.md", path)
+
+    path = notes.note_path(root, "day", 0, on(2026, 1, 4))
+    assert.are.equal(root .. "/2026-01/29-04/04.md", path)
+
+    path = notes.note_path(root, "day", 0, on(2026, 1, 8))
+    assert.are.equal(root .. "/2026-01/05-11/08.md", path)
+
+    path = notes.note_path(root, "day", 0, on(2025, 12, 29))
+    assert.are.equal(root .. "/2025-12/29-04/29.md", path)
+
+    path = notes.note_path(root, "day", 0, on(2026, 2, 1))
+    assert.are.equal(root .. "/2026-02/26-01/01.md", path)
+
+    path = notes.note_path(root, "day", 0, on(2026, 2, 8))
+    assert.are.equal(root .. "/2026-02/02-08/08.md", path)
   end)
 
   it("steps a week back by seven days", function()

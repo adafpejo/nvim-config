@@ -94,4 +94,58 @@ describe("bsi.ui.git_tree", function()
     assert.equals(0, #(t.state.root.children or {}))
   end)
 
+  it("folds a git directory from a file and keeps it folded", function()
+    local function git(args)
+      local cmd = { "git", "-C", tmp }
+      for _, arg in ipairs(args) do
+        cmd[#cmd + 1] = arg
+      end
+      local out = vim.system(cmd, { text = true }):wait()
+      assert.equals(0, out.code, out.stderr or out.stdout)
+    end
+    git({ "init" })
+    git({ "config", "user.email", "t@example.com" })
+    git({ "config", "user.name", "t" })
+    touch(tmp .. "/src/a.go")
+    touch(tmp .. "/testdata/snap.snap")
+    local t = tree_mod.new({ git_view = true, root = tmp })
+    t:open()
+    t:refresh()
+    local function listed(name)
+      for _, node in ipairs(t.visible_nodes or {}) do
+        if node.name == name then
+          return true
+        end
+      end
+      return false
+    end
+    assert.is_true(vim.wait(4000, function()
+      return listed("a.go") and listed("snap.snap") and not t._refreshing
+    end))
+    local row
+    for i, node in ipairs(t.visible_nodes) do
+      if node.name == "snap.snap" then
+        row = i
+        break
+      end
+    end
+    vim.api.nvim_set_current_win(t.winid)
+    vim.api.nvim_win_set_cursor(t.winid, { row, 0 })
+    vim.cmd("normal h")
+    assert.is_false(listed("snap.snap"))
+    assert.is_true(listed("a.go"))
+    local cur = t.visible_nodes[vim.api.nvim_win_get_cursor(t.winid)[1]]
+    assert.equals("directory", cur.type)
+    assert.equals("testdata", cur.name)
+    assert.is_false(cur.expanded)
+    vim.cmd("normal l")
+    assert.is_true(listed("snap.snap"))
+    vim.cmd("normal h")
+    assert.is_false(listed("snap.snap"))
+    t:refresh()
+    assert.is_true(vim.wait(4000, function()
+      return not t._refreshing and listed("testdata") and not listed("snap.snap") and listed("a.go")
+    end))
+  end)
+
 end)

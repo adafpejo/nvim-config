@@ -329,4 +329,90 @@ function M.fetch(start_path, done)
   end)
 end
 
+function M.parse_branches(stdout)
+  local rows = {}
+  if not stdout or stdout == "" then
+    return rows
+  end
+  for line in vim.gsplit(stdout, "\n", { plain = true, trimempty = true }) do
+    local sha, head, name = line:match("^(%x+)\t(.*)\t(.+)$")
+    if sha and name and name ~= "" then
+      rows[#rows + 1] = {
+        sha = sha,
+        name = name,
+        head = head == "*",
+      }
+    end
+  end
+  return rows
+end
+
+function M.list(root, done)
+  if not root or root == "" then
+    vim.schedule(function()
+      done(nil, "Not a git repository")
+    end)
+    return
+  end
+  git(root, { "for-each-ref", "--format=%(objectname)%09%(HEAD)%09%(refname:short)", "refs/heads" }, function(obj)
+    vim.schedule(function()
+      if not obj or obj.code ~= 0 then
+        done(nil, "Not a git repository")
+        return
+      end
+      done(M.parse_branches(obj.stdout or ""))
+    end)
+  end)
+end
+
+function M.merge_base(root, commit, done)
+  if not root or root == "" or not commit or commit == "" then
+    vim.schedule(function()
+      done(nil, "No base branch")
+    end)
+    return
+  end
+  git(root, { "symbolic-ref", "refs/remotes/origin/HEAD" }, function(sym)
+    local candidates = {}
+    if sym and sym.code == 0 then
+      local ref = (sym.stdout or ""):gsub("%s+", "")
+      ref = ref:gsub("^refs/remotes/origin/", "origin/")
+      if ref ~= "" then
+        candidates[#candidates + 1] = ref
+      end
+    end
+    for _, ref in ipairs({ "origin/main", "origin/master", "main", "master" }) do
+      candidates[#candidates + 1] = ref
+    end
+    local function try(at)
+      local ref = candidates[at]
+      if not ref then
+        vim.schedule(function()
+          done(nil, "No base branch")
+        end)
+        return
+      end
+      git(root, { "rev-parse", "--verify", "--quiet", ref }, function(check)
+        if not check or check.code ~= 0 then
+          try(at + 1)
+          return
+        end
+        git(root, { "merge-base", commit, ref }, function(base_obj)
+          local base = base_obj and base_obj.code == 0 and (base_obj.stdout or ""):gsub("%s+", "") or ""
+          if base == "" then
+            vim.schedule(function()
+              done(nil, "No base branch")
+            end)
+            return
+          end
+          vim.schedule(function()
+            done({ base = base, label = ref })
+          end)
+        end)
+      end)
+    end
+    try(1)
+  end)
+end
+
 return M

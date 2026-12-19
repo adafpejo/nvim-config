@@ -352,5 +352,37 @@ describe("glabui.view", function()
     local side_text = table.concat(built.side.lines, "\n")
     assert.is_truthy(side_text:find("No GitLab token", 1, true))
     assert.is_truthy(side_text:find("no open merge requests", 1, true))
+    assert.is_truthy(side_text:find("pipelines", 1, true))
+  end)
+
+  it("lists issues and filters merge requests", function()
+    local built = view.build({
+      tab = "issues",
+      focus = "body",
+      selected = 1,
+      issues = {
+        {
+          iid = 3,
+          title = "Broken build",
+          author = "ann",
+          description = "See the log",
+          updated_at = "2026-04-01T00:00:00.000Z",
+        },
+      },
+    }, 40, 24, 60, 24)
+    local side_text = table.concat(built.side.lines, "\n")
+    assert.is_truthy(side_text:find("#3", 1, true))
+    assert.is_truthy(side_text:find("Broken build", 1, true))
+    local body = table.concat(built.content.lines, "\n")
+    assert.is_truthy(body:find("See the log", 1, true))
+    local filtered = view.rows({
+      query = "fix",
+      mrs = {
+        { iid = 1, title = "Add thing" },
+        { iid = 2, title = "Fix thing" },
+      },
+    })
+    assert.equals(1, #filtered)
+    assert.equals(2, filtered[1].iid)
   end)
 end)

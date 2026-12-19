@@ -116,7 +116,8 @@ function M.note_path(worklog_root, kind, offset, now)
   local date = M.shift_days(now, shift)
   local start = M.monday(date)
   local finish = M.shift_days(start, 6)
-  local ym = string.format("%04d-%02d", start.year, start.month)
+  local month_of = (kind == "day") and date or start
+  local ym = string.format("%04d-%02d", month_of.year, month_of.month)
   local week = string.format("%02d-%02d", start.day, finish.day)
   local filename = (kind == "day") and string.format("%02d.md", date.day) or "week.md"
   local path = string.format("%s/%s/%s/%s", worklog_root, ym, week, filename)

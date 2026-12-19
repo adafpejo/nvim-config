@@ -124,6 +124,82 @@ function M.change_lines(h)
   return head, work
 end
 
+local function tally_lines(rows, pane_cols, start, count)
+  local seen, long = 0, 0
+  local from = start or 1
+  local till = count and (from + count - 1) or #rows
+  if from < 1 then
+    from = 1
+  end
+  for i = from, till do
+    local line = rows[i]
+    if line == nil then
+      break
+    end
+    if line ~= "" then
+      seen = seen + 1
+      if vim.fn.strdisplaywidth(line) > pane_cols then
+        long = long + 1
+      end
+    end
+  end
+  return seen, long
+end
+
+local function mostly_long(seen, long)
+  return seen > 0 and long * 2 >= seen
+end
+
+function M.prefer_horizontal(left_rows, right_rows, hunks, opts)
+  opts = opts or {}
+  local pane_cols = opts.pane_cols or 40
+  local few_limit = opts.few_limit or 12
+  if pane_cols < 1 then
+    pane_cols = 1
+  end
+  if few_limit < 1 then
+    few_limit = 1
+  end
+  left_rows = left_rows or {}
+  right_rows = right_rows or {}
+  local span = 0
+  local changed, changed_long = 0, 0
+  local function take(rows, start, count)
+    if not count or count < 1 or not start or start < 1 then
+      return 0
+    end
+    local n = 0
+    for i = start, start + count - 1 do
+      if rows[i] == nil then
+        break
+      end
+      n = n + 1
+    end
+    local seen, long = tally_lines(rows, pane_cols, start, count)
+    changed = changed + seen
+    changed_long = changed_long + long
+    return n
+  end
+  for _, h in ipairs(hunks or {}) do
+    local head_n = take(right_rows, h[1], h[2])
+    local work_n = take(left_rows, h[3], h[4])
+    if work_n > head_n then
+      span = span + work_n
+    else
+      span = span + head_n
+    end
+  end
+  if span == 0 or span > few_limit then
+    return false
+  end
+  if mostly_long(changed, changed_long) then
+    return true
+  end
+  local left_n, left_long = tally_lines(left_rows, pane_cols)
+  local right_n, right_long = tally_lines(right_rows, pane_cols)
+  return mostly_long(left_n + right_n, left_long + right_long)
+end
+
 local function repo_rel(root, abs)
   root = root or ""
   abs = abs or ""
@@ -440,6 +516,8 @@ function M.close(tree)
   tree._bsi_a_buf = nil
   tree._bsi_b_buf = nil
   tree._bsi_hunks = nil
+  tree._bsi_layout = nil
+  tree._bsi_horizontal = nil
 end
 
 local function pane_width(tree, win)
@@ -452,6 +530,8 @@ local function pane_width(tree, win)
   return minw, maxw
 end
 
+local nudge_height
+
 function M.nudge(tree, delta, win)
   if not tree then
     return
@@ -461,6 +541,10 @@ function M.nudge(tree, delta, win)
     win = tree._bsi_a
   end
   if not valid_win(win) then
+    return
+  end
+  if tree._bsi_horizontal then
+    nudge_height(tree, win, delta)
     return
   end
   local other = win == tree._bsi_a and tree._bsi_b or tree._bsi_a
@@ -490,6 +574,9 @@ function M.nudge(tree, delta, win)
 end
 
 local function apply_width(tree)
+  if tree._bsi_horizontal then
+    return
+  end
   if tree._bsi_pane_width and valid_win(tree._bsi_a) then
     set_win(tree._bsi_a, "winfixwidth", true)
     pcall(vim.api.nvim_win_set_width, tree._bsi_a, tree._bsi_pane_width)
@@ -497,6 +584,177 @@ local function apply_width(tree)
   if tree._bsi_pane_width_b and valid_win(tree._bsi_b) then
     set_win(tree._bsi_b, "winfixwidth", true)
     pcall(vim.api.nvim_win_set_width, tree._bsi_b, tree._bsi_pane_width_b)
+  end
+end
+
+local function apply_height(tree)
+  if not tree._bsi_horizontal then
+    return
+  end
+  if tree._bsi_pane_height and valid_win(tree._bsi_a) then
+    set_win(tree._bsi_a, "winfixheight", true)
+    pcall(vim.api.nvim_win_set_height, tree._bsi_a, tree._bsi_pane_height)
+  end
+  if tree._bsi_pane_height_b and valid_win(tree._bsi_b) then
+    set_win(tree._bsi_b, "winfixheight", true)
+    pcall(vim.api.nvim_win_set_height, tree._bsi_b, tree._bsi_pane_height_b)
+  end
+end
+
+local function panes_stacked(tree)
+  if not valid_win(tree._bsi_a) or not valid_win(tree._bsi_b) then
+    return false
+  end
+  local above = vim.api.nvim_win_get_position(tree._bsi_a)
+  local below = vim.api.nvim_win_get_position(tree._bsi_b)
+  return below[1] > above[1]
+end
+
+local function release_pane_fix(tree)
+  for _, win in ipairs({ tree._bsi_a, tree._bsi_b }) do
+    if valid_win(win) then
+      set_win(win, "winfixwidth", false)
+      set_win(win, "winfixheight", false)
+    end
+  end
+end
+
+local function move_pane(win, target, vertical)
+  pcall(vim.fn.win_splitmove, win, target, { vertical = vertical, rightbelow = true })
+end
+
+local function bound_width(tree, w, cap)
+  local minw = 30
+  if type(tree._width_bounds) == "function" then
+    minw = select(1, tree:_width_bounds())
+  end
+  local frame = math.max(minw, (vim.o.columns or 120) - 1)
+  if cap > frame then
+    cap = frame
+  end
+  if not w or w < minw then
+    w = minw
+  end
+  if w > cap then
+    w = cap
+  end
+  return w
+end
+
+local function layout_tree_width(tree)
+  if not valid_win(tree.winid) then
+    return
+  end
+  if tree._width_manual then
+    local cap = tree._bsi_horizontal and 120 or 140
+    local w = bound_width(tree, tree._width_applied, cap)
+    if vim.api.nvim_win_get_width(tree.winid) ~= w then
+      pcall(vim.api.nvim_win_set_width, tree.winid, w)
+    end
+    return
+  end
+  if type(tree._apply_width) == "function" then
+    tree:_apply_width()
+  end
+end
+
+local function stack_panes(tree, horizontal)
+  if not valid_win(tree.winid) or not valid_win(tree._bsi_a) or not valid_win(tree._bsi_b) then
+    return
+  end
+  local stacked = panes_stacked(tree)
+  if horizontal == stacked then
+    tree._bsi_horizontal = horizontal
+    layout_tree_width(tree)
+    return
+  end
+  local back = vim.api.nvim_get_current_win()
+  release_pane_fix(tree)
+  move_pane(tree._bsi_a, tree.winid, true)
+  move_pane(tree._bsi_b, tree._bsi_a, not horizontal)
+  focus_tree(tree)
+  pcall(vim.cmd, "wincmd H")
+  tree._bsi_horizontal = horizontal
+  tree._bsi_placed = true
+  layout_tree_width(tree)
+  if valid_win(back) and back ~= tree.winid then
+    pcall(vim.api.nvim_set_current_win, back)
+  end
+end
+
+function M.layout(tree, horizontal)
+  if not tree then
+    return
+  end
+  tree._bsi_layout = horizontal and "h" or "v"
+  if not valid_win(tree._bsi_a) or not valid_win(tree._bsi_b) then
+    return
+  end
+  stack_panes(tree, horizontal)
+  if valid_win(tree._bsi_a) then
+    sync_diff(tree._bsi_a)
+  end
+  if valid_win(tree._bsi_b) then
+    sync_diff(tree._bsi_b)
+  end
+  apply_width(tree)
+  apply_height(tree)
+end
+
+local function vertical_pane_cols(tree)
+  local cols = vim.o.columns or 120
+  local tree_w = 30
+  if tree and valid_win(tree.winid) then
+    tree_w = vim.api.nvim_win_get_width(tree.winid)
+  end
+  local avail = cols - tree_w - 2
+  if avail < 2 then
+    avail = 2
+  end
+  return math.floor(avail / 2)
+end
+
+local function few_changed_limit()
+  local rows = vim.o.lines or 40
+  local half = math.floor((rows - 6) / 2)
+  if half < 8 then
+    return 8
+  end
+  return half
+end
+
+function nudge_height(tree, win, delta)
+  local other = win == tree._bsi_a and tree._bsi_b or tree._bsi_a
+  if valid_win(other) then
+    set_win(other, "winfixheight", false)
+  end
+  local minh = 4
+  local total = vim.api.nvim_win_get_height(win)
+  if valid_win(other) then
+    total = total + vim.api.nvim_win_get_height(other)
+  end
+  local maxh = total - minh
+  if maxh < minh then
+    maxh = minh
+  end
+  local cur = vim.api.nvim_win_get_height(win)
+  local h = cur + (delta or 0)
+  if h < minh then
+    h = minh
+  end
+  if h > maxh then
+    h = maxh
+  end
+  set_win(win, "winfixheight", true)
+  if cur ~= h then
+    pcall(vim.api.nvim_win_set_height, win, h)
+  end
+  if win == tree._bsi_a then
+    tree._bsi_pane_height = h
+    tree._bsi_pane_height_b = nil
+  else
+    tree._bsi_pane_height_b = h
+    tree._bsi_pane_height = nil
   end
 end
 
@@ -582,6 +840,21 @@ local function arm_keys(tree, buf, win)
   vim.keymap.set("n", "h", function()
     focus_tree(tree)
   end, vim.tbl_extend("force", opts, { desc = "Focus the tree" }))
+  vim.keymap.set("n", "H", function()
+    M.layout(tree, true)
+  end, vim.tbl_extend("force", opts, { desc = "Stack diff panes" }))
+  vim.keymap.set("n", "V", function()
+    M.layout(tree, false)
+  end, vim.tbl_extend("force", opts, { desc = "Side-by-side diff panes" }))
+  vim.keymap.set("n", "m", function()
+    tree:toggle_reviewed()
+  end, vim.tbl_extend("force", opts, { desc = "Mark file reviewed" }))
+  vim.keymap.set("n", "M", function()
+    tree:toggle_hide_reviewed()
+  end, vim.tbl_extend("force", opts, { desc = "Hide reviewed files" }))
+  vim.keymap.set("n", "c", function()
+    M.comment_line(tree, win)
+  end, vim.tbl_extend("force", opts, { desc = "Comment on this line" }))
 end
 
 local function make_side(tree, role)
@@ -642,11 +915,16 @@ local function clear_editor(tree)
   if tree._bsi_editor_cleared or not valid_win(tree.winid) then
     return
   end
-  local keep = {
-    [tree.winid] = true,
-    [tree._bsi_a] = true,
-    [tree._bsi_b] = true,
-  }
+  local keep = {}
+  if tree.winid then
+    keep[tree.winid] = true
+  end
+  if tree._bsi_a then
+    keep[tree._bsi_a] = true
+  end
+  if tree._bsi_b then
+    keep[tree._bsi_b] = true
+  end
   local tab = vim.api.nvim_win_get_tabpage(tree.winid)
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
     if not keep[win] and valid_win(win) then
@@ -674,9 +952,12 @@ local function unmap_tree(tree)
   if not tree.bufnr or not vim.api.nvim_buf_is_valid(tree.bufnr) then
     return
   end
-  for _, lhs in ipairs({ "j", "k", "]c", "[c", "i", "l" }) do
+  for _, lhs in ipairs({ "j", "k", "]c", "[c", "i", "l", "H", "V", "zc", "zo", "m", "M" }) do
     pcall(vim.keymap.del, "n", lhs, { buffer = tree.bufnr })
   end
+  vim.keymap.set("n", "h", function()
+    tree:toggle_show_ignored()
+  end, { buffer = tree.bufnr, silent = true, nowait = true, desc = "Tree: Toggle ignored dirs" })
   vim.keymap.set("n", ">", function()
     tree:nudge_width(3)
   end, { buffer = tree.bufnr, silent = true, desc = "Tree: Widen tree by 3 columns" })
@@ -1026,21 +1307,166 @@ function M.open_in_tree(tree)
   tree:find_file(path)
 end
 
+function M.show_text(tree, text, label)
+  if not tree or not valid_win(tree.winid) then
+    return false
+  end
+  M.remember(tree)
+  if not side_ok(tree, tree._bsi_a, tree._bsi_a_buf, "a") then
+    M.close(tree)
+    if not valid_win(tree.winid) then
+      return false
+    end
+    place(tree)
+    clear_editor(tree)
+    focus_tree(tree)
+    tree._bsi_a, tree._bsi_a_buf = make_side(tree, "a")
+  else
+    place(tree)
+    if valid_win(tree._bsi_b) then
+      unlock(tree._bsi_b)
+      pcall(vim.api.nvim_win_close, tree._bsi_b, true)
+    end
+    tree._bsi_b = nil
+    tree._bsi_b_buf = nil
+  end
+  if not valid_win(tree._bsi_a) or not tree._bsi_a_buf then
+    return false
+  end
+  tree._bsi_text = true
+  tree._bsi_gen = (tree._bsi_gen or 0) + 1
+  pause_diff(tree._bsi_a)
+  local rows = text_lines(text or "")
+  fill(tree._bsi_a_buf, rows, "bsigit.md")
+  vim.bo[tree._bsi_a_buf].filetype = "markdown"
+  vim.wo[tree._bsi_a].wrap = true
+  paint(tree._bsi_a, " BsiGit  " .. (label or ""))
+  if vim.api.nvim_win_get_buf(tree._bsi_a) ~= tree._bsi_a_buf then
+    unlock(tree._bsi_a)
+    vim.api.nvim_win_set_buf(tree._bsi_a, tree._bsi_a_buf)
+    set_win(tree._bsi_a, "winfixbuf", true)
+  end
+  focus_tree(tree)
+  return true
+end
+
 function M.quit(tree)
   if not tree then
     return
   end
+  local on_close = type(tree._review) == "table" and tree._review.on_close or nil
+  if tree._bsigit and on_close then
+    tree._git_gen = (tree._git_gen or 0) + 1
+    clear_branch(tree)
+    unmap_tree(tree)
+    M.close(tree)
+    on_close()
+    return
+  end
+  local leaving = tree._bsigit
+  tree._bsigit = nil
+  tree._bsigit_nodes = nil
+  tree._bsigit_bar = nil
   local path = tree._bsi_saved_path
   local buf = tree._bsi_saved_buf
   tree._git_gen = (tree._git_gen or 0) + 1
   tree.git_view = false
   clear_branch(tree)
   unmap_tree(tree)
+  if leaving and tree.restore_list_keys then
+    tree:restore_list_keys()
+  end
   M.close(tree)
   tree._bsi_saved_buf = nil
   tree._bsi_saved_path = nil
   tree:refresh()
   show_saved(tree, buf, path)
+  if on_close then
+    on_close()
+  end
+end
+
+function M.comment_line(tree, win)
+  local review = tree and tree._review
+  if type(review) ~= "table" or not review.iid or type(review.on_comment) ~= "function" then
+    return
+  end
+  if not valid_win(win) then
+    return
+  end
+  local line = vim.api.nvim_win_get_cursor(win)[1]
+  local rel = repo_rel(tree.root_path or "", tree._bsi_file or "")
+  local old_path = rel
+  local ren = review.rename
+  if ren and tree._bsi_file and ren[tree._bsi_file] and ren[tree._bsi_file] ~= "" then
+    old_path = ren[tree._bsi_file]
+  end
+  local side = "new"
+  if win == tree._bsi_b then
+    side = "old"
+  end
+  review.on_comment({
+    path = rel,
+    old_path = old_path,
+    line = line,
+    side = side,
+  })
+end
+
+function M.show_comments(tree)
+  if not tree or not tree._bsi_a_buf or not tree._bsi_b_buf then
+    return
+  end
+  if not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) or not vim.api.nvim_buf_is_valid(tree._bsi_b_buf) then
+    return
+  end
+  local ns = vim.api.nvim_create_namespace("bsi_review_notes")
+  vim.api.nvim_buf_clear_namespace(tree._bsi_a_buf, ns, 0, -1)
+  vim.api.nvim_buf_clear_namespace(tree._bsi_b_buf, ns, 0, -1)
+  local review = tree._review
+  if type(review) ~= "table" or type(review.comments) ~= "table" then
+    return
+  end
+  vim.api.nvim_set_hl(0, "BsiReviewNote", { fg = "#7aa2f7" })
+  local rel = repo_rel(tree.root_path or "", tree._bsi_file or "")
+  local old_rel = rel
+  local ren = review.rename
+  if ren and tree._bsi_file and ren[tree._bsi_file] and ren[tree._bsi_file] ~= "" then
+    old_rel = ren[tree._bsi_file]
+  end
+  local function place(buf, line, text)
+    local count = vim.api.nvim_buf_line_count(buf)
+    if type(line) ~= "number" or line < 1 or line > count then
+      return
+    end
+    local excerpt = (text or ""):gsub("%s+", " ")
+    if #excerpt > 80 then
+      excerpt = excerpt:sub(1, 77) .. "..."
+    end
+    pcall(vim.api.nvim_buf_set_extmark, buf, ns, line - 1, 0, {
+      sign_text = "▶",
+      sign_hl_group = "BsiReviewNote",
+      virt_text = { { excerpt, "BsiReviewNote" } },
+      virt_text_pos = "eol",
+    })
+  end
+  for _, item in ipairs(review.comments) do
+    local pos = item.position
+    if type(pos) == "table" then
+      if pos.new_line and (pos.new_path == rel or pos.new_path == "") then
+        place(tree._bsi_a_buf, pos.new_line, item.text)
+      end
+      if pos.old_line and (pos.old_path == old_rel or pos.old_path == rel) then
+        place(tree._bsi_b_buf, pos.old_line, item.text)
+      end
+    end
+  end
+  if valid_win(tree._bsi_a) then
+    vim.wo[tree._bsi_a].signcolumn = "yes"
+  end
+  if valid_win(tree._bsi_b) then
+    vim.wo[tree._bsi_b].signcolumn = "yes"
+  end
 end
 
 function M.leave(tree)
@@ -1128,6 +1554,7 @@ local function present_images(tree, gen, rel, left_path, right_path, left_label,
   paint(tree._bsi_a, " BsiDiffViewPanel  " .. left_label .. "  " .. rel)
   paint(tree._bsi_b, " BsiDiffViewPanel  " .. right_label .. "  " .. rel)
   align_change(tree, 1, 1)
+  stack_panes(tree, tree._bsi_layout == "h")
   apply_width(tree)
   if tree._bsi_focus_diff then
     tree._bsi_focus_diff = nil
@@ -1251,12 +1678,24 @@ local function present(tree, gen, rel, path, left_text, right_text, left_label, 
       right_rows = anchor_rows(right_rows)
     end
   end
+  local horizontal
+  if tree._bsi_layout == "h" then
+    horizontal = true
+  elseif tree._bsi_layout == "v" then
+    horizontal = false
+  else
+    horizontal = M.prefer_horizontal(left_rows, right_rows, hunks, {
+      pane_cols = vertical_pane_cols(tree),
+      few_limit = few_changed_limit(),
+    })
+  end
   pause_diff(tree._bsi_a)
   pause_diff(tree._bsi_b)
   fill(tree._bsi_a_buf, left_rows, path)
   fill(tree._bsi_b_buf, right_rows, path)
   paint(tree._bsi_a, " BsiDiffViewPanel  " .. left_label .. "  " .. rel)
   paint(tree._bsi_b, " BsiDiffViewPanel  " .. right_label .. "  " .. rel)
+  stack_panes(tree, horizontal)
   sync_diff(tree._bsi_a)
   sync_diff(tree._bsi_b)
   local head_line, work_line = 1, 1
@@ -1265,6 +1704,8 @@ local function present(tree, gen, rel, path, left_text, right_text, left_label, 
   end
   align_change(tree, head_line, work_line)
   apply_width(tree)
+  apply_height(tree)
+  M.show_comments(tree)
   if tree._bsi_focus_diff then
     tree._bsi_focus_diff = nil
     if not M.focus_work(tree) then

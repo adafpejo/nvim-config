@@ -40,6 +40,61 @@ function M.glyph_group(status)
   return "GlabUIDim"
 end
 
+local TABS = { "mrs", "issues", "pipes", "branches" }
+local TAB_LABEL = {
+  mrs = "mrs",
+  issues = "issues",
+  pipes = "pipelines",
+  branches = "branches",
+}
+
+function M.tab(state)
+  local name = state and state.tab or "mrs"
+  for _, item in ipairs(TABS) do
+    if item == name then
+      return name
+    end
+  end
+  return "mrs"
+end
+
+local function row_blob(tab, row)
+  if tab == "pipes" then
+    return tostring(row.id or "") .. " " .. (row.ref or "") .. " " .. (row.status or "") .. " " .. (row.sha or "")
+  end
+  if tab == "branches" then
+    return (row.name or "") .. " " .. (row.sha or "")
+  end
+  return tostring(row.iid or "") .. " " .. (row.title or "") .. " " .. (row.author or "")
+end
+
+function M.rows(state)
+  state = state or {}
+  local tab = M.tab(state)
+  local all
+  if tab == "issues" then
+    all = state.issues or {}
+  elseif tab == "pipes" then
+    all = state.pipelines or {}
+  elseif tab == "branches" then
+    all = state.branches or {}
+  else
+    all = state.mrs or {}
+  end
+  local query = state.query
+  if type(query) ~= "string" or query == "" then
+    return all
+  end
+  query = query:lower()
+  local out = {}
+  for _, row in ipairs(all) do
+    if row_blob(tab, row):lower():find(query, 1, true) then
+      out[#out + 1] = row
+    end
+  end
+  return out
+end
+
 local function clip(text, width)
   text = text or ""
   if width < 1 then
@@ -166,17 +221,65 @@ local function glyph_hl(text, glyph, status)
   }
 end
 
+local function tab_line(tab)
+  local parts = {}
+  local hls = {}
+  local col = 0
+  for _, name in ipairs(TABS) do
+    local label = TAB_LABEL[name]
+    local group = name == tab and "GlabUIHeader" or "GlabUIDim"
+    hls[#hls + 1] = { col = col, end_col = col + #label, group = group }
+    parts[#parts + 1] = label
+    col = col + #label + 2
+  end
+  return table.concat(parts, "  "), hls
+end
+
+local function side_row(tab, row, picked)
+  if tab == "issues" then
+    local marker = picked and ">" or " "
+    return string.format(" %s #%s  %s", marker, tostring(row.iid or "?"), row.title or "")
+  end
+  if tab == "pipes" then
+    local marker = picked and ">" or " "
+    local glyph = M.glyph(row.status)
+    local ref = row.ref or ""
+    if ref == "" then
+      ref = "-"
+    end
+    return string.format(" %s %s #%-6s %s", marker, glyph, tostring(row.id or "?"), ref), glyph, row.status
+  end
+  if tab == "branches" then
+    local marker = picked and ">" or " "
+    local head = row.head and "*" or " "
+    local sha = row.sha or ""
+    if #sha > 8 then
+      sha = sha:sub(1, 8)
+    end
+    return string.format(" %s %s %-16s %s", marker, head, row.name or "", sha)
+  end
+  local status = row.pipeline and row.pipeline.status or ""
+  local glyph = M.glyph(status)
+  local iid = "!" .. tostring(row.iid or "?")
+  if row.draft then
+    iid = iid .. " draft"
+  end
+  local marker = picked and ">" or " "
+  return string.format(" %s %s %-12s %s", marker, glyph, iid, row.title or ""), glyph, status
+end
+
 local function build_side(state, width, height)
   local block = pane(width, height)
   local add = block.add
   local focus = state.focus or "side"
-  local mrs = state.mrs or {}
+  local tab = M.tab(state)
+  local rows = M.rows(state)
   local selected = state.selected or 1
   if selected < 1 then
     selected = 1
   end
-  if #mrs > 0 and selected > #mrs then
-    selected = #mrs
+  if #rows > 0 and selected > #rows then
+    selected = #rows
   end
 
   local host = state.host or ""
@@ -188,53 +291,60 @@ local function build_side(state, width, height)
   if project ~= "" then
     add(project, { { col = 0, end_col = -1, group = "GlabUIHeader" } })
   end
-  if state.loading and #mrs == 0 and not state.error then
+  local labels, tab_hls = tab_line(tab)
+  add(labels, tab_hls)
+  local full = tab == "mrs" and #(state.mrs or {}) or #rows
+  if state.loading and #rows == 0 and not state.error then
     add("loading…", { { col = 0, end_col = -1, group = "GlabUIDim" } })
-  elseif state.error and state.error ~= "" and #mrs == 0 then
+  elseif state.error and state.error ~= "" and #rows == 0 then
     add(state.error, { { col = 0, end_col = -1, group = "GlabUIFail" } })
+  elseif tab == "mrs" then
+    add("open " .. tostring(full) .. "    running " .. tostring(state.running or 0))
   else
-    add("open " .. tostring(#mrs) .. "    running " .. tostring(state.running or 0))
+    add(TAB_LABEL[tab] .. " " .. tostring(#rows))
+  end
+  if type(state.query) == "string" and state.query ~= "" then
+    add("filter " .. state.query, { { col = 0, end_col = -1, group = "GlabUIDim" } })
   end
   add("")
 
   local cursor
-  if state.loading and #mrs == 0 then
+  local empty = {
+    mrs = "no open merge requests",
+    issues = "no open issues",
+    pipes = "no pipelines",
+    branches = "no branches",
+  }
+  if state.loading and #rows == 0 then
     add("loading…", { { col = 0, end_col = -1, group = "GlabUIDim" } })
-  elseif #mrs == 0 then
-    add("no open merge requests", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  elseif #rows == 0 then
+    add(empty[tab] or "none", { { col = 0, end_col = -1, group = "GlabUIDim" } })
   else
     local budget = height - #block.lines - 2
     if budget < 3 then
       budget = 3
     end
     local start_at = 1
-    if #mrs > budget then
+    if #rows > budget then
       start_at = selected - math.floor(budget / 2)
       if start_at < 1 then
         start_at = 1
       end
-      if start_at + budget - 1 > #mrs then
-        start_at = #mrs - budget + 1
+      if start_at + budget - 1 > #rows then
+        start_at = #rows - budget + 1
       end
     end
-    local last = math.min(#mrs, start_at + budget - 1)
+    local last = math.min(#rows, start_at + budget - 1)
     for i = start_at, last do
-      local mr = mrs[i]
-      local status = mr.pipeline and mr.pipeline.status or ""
-      local glyph = M.glyph(status)
-      local iid = "!" .. tostring(mr.iid or "?")
-      if mr.draft then
-        iid = iid .. " draft"
-      end
-      local marker = i == selected and ">" or " "
-      local text = string.format(" %s %s %-12s %s", marker, glyph, iid, mr.title or "")
+      local row = rows[i]
+      local text, glyph, status = side_row(tab, row, i == selected)
       local hls = {}
       if i == selected and focus ~= "body" then
         hls[#hls + 1] = { col = 0, end_col = -1, group = "GlabUISelect" }
       end
-      if mr.draft then
+      if tab == "mrs" and row.draft then
         hls[#hls + 1] = { col = 0, end_col = -1, group = "GlabUIDim" }
-      else
+      elseif glyph then
         local hl = glyph_hl(text, glyph, status)
         if hl then
           hls[#hls + 1] = hl
@@ -247,17 +357,17 @@ local function build_side(state, width, height)
         cursor = #block.lines
       end
     end
-    if last < #mrs then
-      add("… " .. tostring(#mrs - last) .. " more", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    if last < #rows then
+      add("… " .. tostring(#rows - last) .. " more", { { col = 0, end_col = -1, group = "GlabUIDim" } })
     end
   end
-  if state.error and state.error ~= "" and #mrs > 0 and #block.lines < height then
+  if state.error and state.error ~= "" and #rows > 0 and #block.lines < height then
     add("")
     add(state.error, { { col = 0, end_col = -1, group = "GlabUIFail" } })
   end
   if #block.lines < height then
     add("j/k move   o browser   l open", { { col = 0, end_col = -1, group = "GlabUIDim" } })
-    add("d review   q close", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    add("d review   tab tabs   / filter   g jump   q close", { { col = 0, end_col = -1, group = "GlabUIDim" } })
   end
   return finish(block, cursor)
 end
@@ -508,7 +618,201 @@ local function add_log_line(add, line)
   return add(shown, hls)
 end
 
+local function build_issue(state, width, height)
+  local block = pane(width, height)
+  local add = block.add
+  local rows = M.rows(state)
+  local at = state.selected or 1
+  local issue = rows[at]
+  if not issue then
+    add("l opens the selected issue", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    return finish(block, 1)
+  end
+  add(
+    "#" .. tostring(issue.iid or "") .. "  " .. (issue.title or ""),
+    { { col = 0, end_col = -1, group = "GlabUITitle" } }
+  )
+  local meta = issue.author or ""
+  local updated = short_time(issue.updated_at)
+  if updated ~= "" then
+    meta = meta == "" and ("updated " .. updated) or (meta .. "  updated " .. updated)
+  end
+  if meta ~= "" then
+    add(meta, { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  end
+  add("")
+  local description = issue.description or ""
+  if description == "" then
+    add("No description", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  else
+    add_markdown(add, description, width)
+  end
+  if #block.lines < height then
+    add("j/k read   o browser   h list", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  end
+  return finish(block, 1)
+end
+
+local function build_branch(state, width, height)
+  local block = pane(width, height)
+  local add = block.add
+  local rows = M.rows(state)
+  local row = rows[state.selected or 1]
+  if not row then
+    add("d reviews the selected branch", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    return finish(block, 1)
+  end
+  local head = row.head and "  HEAD" or ""
+  add((row.name or "") .. head, { { col = 0, end_col = -1, group = "GlabUITitle" } })
+  local sha = row.sha or ""
+  if sha ~= "" then
+    add(sha, { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  end
+  if #block.lines < height then
+    add("d review   h list", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  end
+  return finish(block, 1)
+end
+
+local function build_pipes(state, width, height)
+  local block = pane(width, height)
+  local add = block.add
+  local focus = state.focus or "side"
+  local pipe_state = state.pipe
+  if pipe_state and pipe_state.section == "log" then
+    local log = pipe_state.log or {}
+    local name = log.name or ""
+    local stage = log.stage or ""
+    local head = name
+    if stage ~= "" then
+      head = stage .. "  " .. head
+    end
+    if log.status and log.status ~= "" then
+      head = M.glyph(log.status) .. "  " .. head
+    end
+    add(head, { { col = 0, end_col = -1, group = "GlabUITitle" } })
+    local label = "log"
+    if log.truncated then
+      label = label .. "  (last 400 lines)"
+    end
+    add(label, { { col = 0, end_col = -1, group = "GlabUIHeader" } })
+    local cursor = #block.lines
+    if log.loading then
+      add("  loading…", { { col = 2, end_col = -1, group = "GlabUIDim" } })
+    elseif log.error and log.error ~= "" then
+      add("  " .. log.error, { { col = 2, end_col = -1, group = "GlabUIFail" } })
+    elseif not log.lines or #log.lines == 0 then
+      add("  no log", { { col = 2, end_col = -1, group = "GlabUIDim" } })
+    else
+      for _, line in ipairs(log.lines) do
+        if not add_log_line(add, line) then
+          break
+        end
+        cursor = #block.lines
+      end
+    end
+    if #block.lines < height then
+      add("j/k scroll   h back", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    end
+    return finish(block, cursor)
+  end
+  if pipe_state and pipe_state.section == "jobs" then
+    local pipe = pipe_state.pipe or {}
+    add(
+      "#" .. tostring(pipe.id or "") .. "  " .. (pipe.ref or ""),
+      { { col = 0, end_col = -1, group = "GlabUITitle" } }
+    )
+    local jobs = pipe_state.jobs or {}
+    local job_at = pipe_state.job_at or 1
+    if job_at < 1 then
+      job_at = 1
+    end
+    if #jobs > 0 and job_at > #jobs then
+      job_at = #jobs
+    end
+    add("jobs", { { col = 0, end_col = -1, group = "GlabUIHeader" } })
+    local cursor = #block.lines
+    if pipe_state.jobs_loading then
+      add("  loading…", { { col = 2, end_col = -1, group = "GlabUIDim" } })
+    elseif pipe_state.jobs_error and pipe_state.jobs_error ~= "" then
+      add("  " .. pipe_state.jobs_error, { { col = 2, end_col = -1, group = "GlabUIFail" } })
+    elseif #jobs == 0 then
+      add("  none", { { col = 2, end_col = -1, group = "GlabUIDim" } })
+    else
+      for i, job in ipairs(jobs) do
+        local glyph = M.glyph(job.status)
+        local extra = duration(job.duration)
+        if job.status == "failed" and job.failure_reason and job.failure_reason ~= "" then
+          extra = job.failure_reason
+        end
+        local stage = job.stage or ""
+        if stage == "" then
+          stage = "-"
+        end
+        local marker = i == job_at and ">" or " "
+        local text = string.format("%s %s %s  %s", marker, glyph, stage, job.name or "")
+        if extra ~= "" then
+          text = text .. "  " .. extra
+        end
+        local hls = {}
+        if i == job_at and focus == "body" then
+          hls[#hls + 1] = { col = 0, end_col = -1, group = "GlabUISelect" }
+        end
+        local hl = glyph_hl(text, glyph, job.status)
+        if hl then
+          hls[#hls + 1] = hl
+        end
+        if not add(text, hls) then
+          break
+        end
+        if i == job_at then
+          cursor = #block.lines
+        end
+      end
+    end
+    if #block.lines < height then
+      add("j/k job   enter log   h back", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    end
+    return finish(block, cursor)
+  end
+  local rows = M.rows(state)
+  local pipe = rows[state.selected or 1]
+  if not pipe then
+    add("l opens the selected pipeline", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+    return finish(block, 1)
+  end
+  local glyph = M.glyph(pipe.status)
+  add(glyph .. "  #" .. tostring(pipe.id or "") .. "  " .. (pipe.status or ""), {
+    { col = 0, end_col = #glyph, group = M.glyph_group(pipe.status) },
+  })
+  if pipe.ref and pipe.ref ~= "" then
+    add(pipe.ref)
+  end
+  local sha = pipe.sha or ""
+  if sha ~= "" then
+    add(sha, { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  end
+  local when = short_time(pipe.created_at)
+  if when ~= "" then
+    add(when, { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  end
+  if #block.lines < height then
+    add("l jobs   h list", { { col = 0, end_col = -1, group = "GlabUIDim" } })
+  end
+  return finish(block, 1)
+end
+
 local function build_content(state, width, height)
+  local tab = M.tab(state)
+  if tab == "issues" then
+    return build_issue(state, width, height)
+  end
+  if tab == "branches" then
+    return build_branch(state, width, height)
+  end
+  if tab == "pipes" then
+    return build_pipes(state, width, height)
+  end
   local block = pane(width, height)
   local add = block.add
   local focus = state.focus or "side"

@@ -23,8 +23,19 @@ local function post(buf)
     vim.notify("Empty comment", vim.log.levels.WARN)
     return
   end
+  local path = gitlab.notes_path(note.session.project, note.iid)
+  local payload = vim.json.encode({ body = text })
+  if note.position then
+    local encoded = gitlab.discussion_body(text, note.position)
+    if not encoded then
+      vim.notify("Merge request has no diff refs", vim.log.levels.WARN)
+      return
+    end
+    path = gitlab.discussion_path(note.session.project, note.iid)
+    payload = encoded
+  end
   note.saving = true
-  gitlab.request(note.session, gitlab.notes_path(note.session.project, note.iid), function(body, reason)
+  gitlab.request(note.session, path, function(body, reason)
     if notes[buf] == note then
       note.saving = false
     end
@@ -32,7 +43,12 @@ local function post(buf)
       vim.notify(reason or "GitLab request failed", vim.log.levels.ERROR)
       return
     end
-    local parsed, err = gitlab.parse_note(body)
+    local parsed, err
+    if note.position then
+      parsed, err = gitlab.parse_discussion(body)
+    else
+      parsed, err = gitlab.parse_note(body)
+    end
     if not parsed then
       vim.notify(err or "Bad GitLab response", vim.log.levels.ERROR)
       return
@@ -41,14 +57,22 @@ local function post(buf)
       vim.bo[buf].modified = false
     end
     vim.notify("Commented on !" .. tostring(note.iid), vim.log.levels.INFO)
+    if note.on_posted then
+      note.on_posted(text)
+    end
   end, {
     method = "POST",
-    body = vim.json.encode({ body = text }),
+    body = payload,
   })
 end
 
-function M.open(session, iid)
+function M.open(session, iid, position, on_posted)
   local name = "glabui://mr/" .. tostring(iid) .. "/comment"
+  if type(position) == "table" then
+    local file = position.new_path or position.old_path or "line"
+    local line = position.new_line or position.old_line or 0
+    name = name .. "/" .. file .. ":" .. tostring(line)
+  end
   local existing = vim.fn.bufnr(name)
   if existing ~= -1 and vim.api.nvim_buf_is_valid(existing) then
     return existing
@@ -72,6 +96,8 @@ function M.open(session, iid)
       token = session.token,
     },
     iid = iid,
+    position = position,
+    on_posted = on_posted,
   }
   local function save()
     post(buf)
@@ -102,6 +128,15 @@ function M.focus(buf)
   if note then
     vim.notify("Comment for !" .. tostring(note.iid) .. "  <C-s> posts", vim.log.levels.INFO)
   end
+end
+
+function M.focus_split(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  vim.cmd("botright 12split")
+  vim.api.nvim_set_current_buf(buf)
+  vim.cmd("startinsert")
 end
 
 return M

@@ -535,7 +535,7 @@ The system SHALL provide a filesystem-only file tree as a left sidebar. Toggling
 
 ### Requirement: Git changes view lists porcelain paths only
 
-`<leader>eg` SHALL open the tree on git changes and use that tree as the file panel. The listing SHALL be built from `git status` paths, not a filesystem scan. Directories with a single child directory SHALL collapse the same way as the filesystem tree. The first changed file SHALL open in BsiDiffViewPanel as a side-by-side diff in the current tab, without an extra key. The worktree text SHALL be the left pane and HEAD the right pane, opened on the first change. The panes SHALL stay aligned by the corresponding diff lines. `]c` and `[c` SHALL move between changes in that file. `>` and `<` SHALL resize the diff panes while this view is open. Focus SHALL stay in the tree until `l`. `l` SHALL move focus to the worktree pane. `h` in a diff pane SHALL move focus back to the tree. `j` and `k` SHALL move to the next or previous changed file and show that file in the same BsiDiffViewPanel windows. `i` in the git tree or in the diff SHALL close that diff, return the tree to the filesystem listing, reveal that file, and show it as the chosen buffer. `i` in a diff pane SHALL open that buffer in a normal editor window to the right of the tree, at the same cursor column and screen row. That window SHALL use normal editor options and SHALL NOT keep the tree winbar, tree cursor highlight, hidden line numbers, or the tree width. Tree window options SHALL stay on the tree window. A HEAD pane SHALL map the line onto the worktree file. `d` in the git tree or in either diff pane SHALL ask `Discard changes in <name>?` with Yes and No, defaulting to No. Yes SHALL discard that file's changes. No SHALL leave the file unchanged. A tracked file SHALL return to HEAD in the index and the worktree. An untracked file SHALL be deleted. The listing SHALL refresh. When another change remains, the diff SHALL show one. When none remain, the diff SHALL close. After the git view closes, `d` SHALL delete again. `q` SHALL close that diff, return the tree to the filesystem listing, and show the buffer that was open before the diff. Pressing `<leader>eg` again SHALL close the tree and those BsiDiffViewPanel windows and SHALL leave the tab open. `<leader>ee` while this view is open SHALL close the panel and the git tree and SHALL show the buffer that was open before the diff. The filesystem toggle SHALL keep listing the filesystem. `D` on a filesystem file SHALL still open that path with Diffview. The legacy git-mode mapping SHALL open or focus the filesystem tree.
+`<leader>eg` SHALL open the tree on git changes and use that tree as the file panel. The listing SHALL be built from `git status` paths, not a filesystem scan. Files inside an untracked directory SHALL be listed on their own. A nested git repository SHALL stay one directory entry. Directories with a single child directory SHALL collapse the same way as the filesystem tree. The first changed file SHALL open in BsiDiffViewPanel as a side-by-side diff in the current tab, without an extra key. The worktree text SHALL be the left pane and HEAD the right pane, opened on the first change. When the changed lines are few and the lines are mostly longer than one side-by-side pane, the worktree pane SHALL sit above the HEAD pane, both to the right of the tree, each using the width beside the tree. A file with many changed lines, or with mostly short lines, SHALL stay side by side. `H` in the git tree or either diff pane SHALL stack the panes and keep that layout for later files. `V` SHALL put the panes side by side and keep that layout for later files. Closing the diff SHALL return the next open to the automatic choice. The git changes side panel SHALL stay at `width_min` unless the user nudged it. A long filename SHALL NOT widen it, and the panel MUST NOT expand to half the screen. While the panes are stacked, a nudged width MUST NOT exceed 120 columns. The panes SHALL stay aligned by the corresponding diff lines. `]c` and `[c` SHALL move between changes in that file. `>` and `<` SHALL resize the diff panes while this view is open, by width when the panes are side by side and by height when they are stacked. Focus SHALL stay in the tree until `l`. `l` SHALL move focus to the worktree pane. `h` in a diff pane SHALL move focus back to the tree. In the git tree, `h` SHALL fold the open directory under the cursor, or the directory that contains the file under the cursor, and SHALL leave the cursor on that directory. `l` on a folded directory SHALL expand it instead of focusing the diff. A folded directory SHALL stay folded when the listing refreshes. `j` and `k` SHALL move to the next or previous changed file and show that file in the same BsiDiffViewPanel windows. `i` in the git tree or in the diff SHALL close that diff, return the tree to the filesystem listing, reveal that file, and show it as the chosen buffer. `i` in a diff pane SHALL open that buffer in a normal editor window to the right of the tree, at the same cursor column and screen row. That window SHALL use normal editor options and SHALL NOT keep the tree winbar, tree cursor highlight, hidden line numbers, or the tree width. Tree window options SHALL stay on the tree window. A HEAD pane SHALL map the line onto the worktree file. `d` in the git tree or in either diff pane SHALL ask `Discard changes in <name>?` with Yes and No, defaulting to No. Yes SHALL discard that file's changes. No SHALL leave the file unchanged. A tracked file SHALL return to HEAD in the index and the worktree. An untracked file SHALL be deleted. The listing SHALL refresh. When another change remains, the diff SHALL show one. When none remain, the diff SHALL close. After the git view closes, `d` SHALL delete again. `q` SHALL close that diff, return the tree to the filesystem listing, and show the buffer that was open before the diff. Pressing `<leader>eg` again SHALL close the tree and those BsiDiffViewPanel windows and SHALL leave the tab open. `<leader>ee` while this view is open SHALL close the panel and the git tree and SHALL show the buffer that was open before the diff. The filesystem toggle SHALL keep listing the filesystem. `D` on a filesystem file SHALL still open that path with Diffview. The legacy git-mode mapping SHALL open or focus the filesystem tree.
 
 #### Scenario: Open git changes
 
@@ -550,6 +550,53 @@ The system SHALL provide a filesystem-only file tree as a left sidebar. Toggling
 - **AND** `d` asks before discarding, and Yes discards that file's changes and updates the listing
 - **AND** `q` closes the diff, lists the filesystem in the tree, and shows the previous buffer
 - **AND** `<leader>ee` closes the diff and the git tree and shows the previous buffer
+
+#### Scenario: Fold a directory in the git tree
+
+- **WHEN** the git tree shows a directory with a changed file inside it
+- **AND** the cursor is on that file and the user presses `h`
+- **THEN** that file is hidden
+- **AND** the cursor is on that directory
+- **WHEN** the user presses `l` on that directory
+- **THEN** the file is listed again
+- **WHEN** the user folds the directory and the listing refreshes
+- **THEN** the directory stays folded
+
+#### Scenario: Choose the diff layout
+
+- **WHEN** the diff panes are side by side and the user presses `H` in the tree or a diff pane
+- **THEN** the worktree pane sits above the HEAD pane
+- **AND** the next file keeps that stacked layout
+- **WHEN** the user presses `V`
+- **THEN** the panes are side by side again
+- **AND** the next file stays side by side
+- **WHEN** the diff is closed and opened again
+- **THEN** the layout is chosen from the file again
+
+#### Scenario: Stacked diff keeps the tree within 120 columns
+
+- **WHEN** the editor is wider than 240 columns and the diff panes are stacked
+- **AND** a listed filename is longer than 120 columns
+- **THEN** the tree width is `width_min`
+- **AND** the tree is narrower than half the screen
+
+#### Scenario: Stack a short diff of long lines
+
+- **WHEN** a changed file has few lines and those lines are mostly longer than a side-by-side pane
+- **THEN** BsiDiffViewPanel shows the worktree above HEAD
+- **AND** both panes are to the right of the tree and wider than a side-by-side pane
+- **WHEN** the user opens a file with short lines, or a file with many changed lines
+- **THEN** the panes are side by side again, worktree on the left and HEAD on the right
+
+#### Scenario: New directory of added files
+
+- **WHEN** the only untracked changes are files inside a new directory
+- **AND** that directory also contains an ignored file
+- **AND** a nested git repository is present
+- **THEN** the tree lists each untracked file in that directory
+- **AND** the ignored file is omitted
+- **AND** the nested repository is not expanded into its files
+- **AND** BsiDiffViewPanel shows such a file as additions against an empty HEAD side
 
 #### Scenario: Discard a tracked change
 
@@ -798,13 +845,20 @@ While the tree is focused, in normal mode: `Y` SHALL yank the path relative to t
 
 ### Requirement: Users can nudge tree width by three columns
 
-`>` SHALL increase the tree window width by 3 columns, including past `width_max` up to the editor frame. `<` SHALL decrease it by 3 columns and MUST NOT go below `width_min`. After a nudge, auto-fit SHALL stay off until open, expand, collapse, refresh, or revealing the current file restores it.
+`>` SHALL increase the tree window width by 3 columns, including past `width_max`, and MUST NOT exceed 140 columns or the editor frame, whichever is smaller. While the diff panes are stacked, `>` MUST NOT make the tree wider than 120 columns. `<` SHALL decrease it by 3 columns and MUST NOT go below `width_min`. After a nudge, auto-fit SHALL stay off until open, expand, collapse, refresh, or revealing the current file restores it.
 
 #### Scenario: Widen past max
 
 - **WHEN** auto-fit width is 100
 - **AND** the user presses `>`
 - **THEN** the window width is 103
+
+#### Scenario: Widen not past 140
+
+- **WHEN** the editor frame is wider than 140 columns
+- **AND** the tree window width is 138
+- **AND** the user presses `>`
+- **THEN** the window width is 140
 
 #### Scenario: Narrow not below min
 
@@ -814,7 +868,7 @@ While the tree is focused, in normal mode: `Y` SHALL yank the path relative to t
 
 ### Requirement: Merge request review is a commit range
 
-A merge request review SHALL list `git diff` paths between the merge-base and the merge request head. BsiDiffViewPanel SHALL show the merge request blob on the left and the merge-base blob on the right. The left label SHALL be the merge request id and the right label SHALL be the target branch. `d` SHALL leave the file unchanged and SHALL report that the review is read-only. `<leader>eg` and `<leader>egb` SHALL keep their own comparisons. Refresh SHALL diff those same commits again.
+A merge request review SHALL list `git diff` paths between the merge-base and the merge request head. BsiDiffViewPanel SHALL show the merge request blob on the left and the merge-base blob on the right. The left label SHALL be the merge request id and the right label SHALL be the target branch. `d` SHALL leave the file unchanged and SHALL report that the review is read-only. `<leader>eg` and `<leader>egb` SHALL keep their own comparisons. Refresh SHALL diff those same commits again. When the review has an iid, `m` SHALL mark or unmark the file under the cursor in the tree or either diff pane. A directory whose files are all marked SHALL fold. The winbar SHALL show how many files are marked. `M` SHALL hide marked files. Marks SHALL be kept per project and iid, and a file whose added or deleted count changed SHALL come back unmarked. Inline comments passed with the review SHALL show on the head pane at `new_line` and on the base pane at `old_line`. `c` in a diff pane SHALL call the review's comment callback with that path and line. `q` SHALL call the review's close callback when one was set. The tree and the diff panel SHALL NOT call GitLab. A review without an iid SHALL stay read-only and SHALL NOT mark files or comment.
 
 #### Scenario: Review a merge request
 
@@ -823,3 +877,18 @@ A merge request review SHALL list `git diff` paths between the merge-base and th
 - **THEN** the tree lists the commit range
 - **AND** the diff shows the merge request blob on the left and the merge-base blob on the right
 - **AND** `d` does not change the file
+
+#### Scenario: Mark a reviewed file
+
+- **WHEN** a merge request review has an iid
+- **AND** the user presses `m` on a file
+- **THEN** that file is marked
+- **AND** the winbar counts it
+- **WHEN** the file's added or deleted count changes
+- **THEN** the mark is dropped
+
+#### Scenario: Comment on a diff line
+
+- **WHEN** the user presses `c` on a line in the head pane
+- **THEN** the review's comment callback receives that file and the new-side line
+- **AND** the tree does not call GitLab

@@ -13,6 +13,7 @@ local function git(cwd, args)
   end
   local out = vim.system(cmd, { text = true }):wait()
   assert.equals(0, out.code, out.stderr or out.stdout)
+  return (out.stdout or ""):gsub("%s+$", "")
 end
 
 local function write_file(path, text)
@@ -66,6 +67,54 @@ describe("bsi.git.branch", function()
     assert.equals(2, nums[norm(tmp .. "/keep.txt")].deleted)
     assert.equals(3, nums[norm(tmp .. "/renamed.txt")].added)
     assert.is_nil(nums[norm(tmp .. "/old.txt")])
+    local rows = branch.parse_branches("abc\t*\tmain\ndef\t \tfeat\n")
+    assert.equals("main", rows[1].name)
+    assert.is_true(rows[1].head)
+    assert.equals("feat", rows[2].name)
+    assert.is_false(rows[2].head)
+  end)
+
+  it("lists local branches and their merge base", function()
+    git(tmp, { "init" })
+    git(tmp, { "config", "user.email", "t@example.com" })
+    git(tmp, { "config", "user.name", "t" })
+    write_file(tmp .. "/a.txt", "one\n")
+    git(tmp, { "add", "a.txt" })
+    git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "base" })
+    git(tmp, { "branch", "-M", "main" })
+    git(tmp, { "checkout", "-b", "feat" })
+    write_file(tmp .. "/a.txt", "two\n")
+    git(tmp, { "add", "a.txt" })
+    git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "feat" })
+    local listed
+    branch.list(tmp, function(rows, err)
+      listed = { rows = rows, err = err }
+    end)
+    assert.is_true(vim.wait(4000, function()
+      return listed ~= nil
+    end))
+    assert.is_not_nil(listed.rows, listed.err)
+    local names = {}
+    local feat
+    for _, row in ipairs(listed.rows) do
+      names[row.name] = true
+      if row.name == "feat" then
+        feat = row
+      end
+    end
+    assert.is_true(names.main)
+    assert.is_true(feat.head)
+    local base
+    branch.merge_base(tmp, feat.sha, function(info, err)
+      base = { info = info, err = err }
+    end)
+    assert.is_true(vim.wait(4000, function()
+      return base ~= nil
+    end))
+    assert.is_not_nil(base.info, base.err)
+    assert.equals("main", base.info.label)
+    local main = git(tmp, { "rev-parse", "main" })
+    assert.equals(main, base.info.base)
   end)
 
   it("shows the worktree against the merge base, including uncommitted files", function()

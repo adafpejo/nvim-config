@@ -46,6 +46,22 @@ describe("bsi.ui.bsi_diff_view_panel", function()
     assert.is_nil(panel.step({ { type = "directory" } }, 1, "next", 1))
   end)
 
+  it("prefers a horizontal split for a few long lines", function()
+    local long = string.rep("x", 180)
+    local short = "short"
+    local opts = { pane_cols = 40, few_limit = 12 }
+    assert.is_true(panel.prefer_horizontal({ long, long }, { long, "y" .. long }, { { 2, 1, 2, 1 } }, opts))
+    assert.is_true(panel.prefer_horizontal({ long }, { "" }, { { 0, 0, 1, 1 } }, opts))
+    local many = {}
+    local hunks = {}
+    for i = 1, 30 do
+      many[i] = long
+      hunks[i] = { i, 1, i, 1 }
+    end
+    assert.is_false(panel.prefer_horizontal(many, many, hunks, opts))
+    assert.is_false(panel.prefer_horizontal({ short, short }, { short, "edit" }, { { 2, 1, 2, 1 } }, opts))
+  end)
+
   describe("panel windows", function()
     local tmp
     local tree
@@ -311,6 +327,178 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       assert.is_true(vim.wait(4000, function()
         return vim.api.nvim_win_is_valid(tree._bsi_a) and vim.api.nvim_win_get_width(tree._bsi_a) == wider
       end))
+    end)
+
+    it("stacks a few long lines and returns to a side-by-side diff", function()
+      vim.o.columns = 160
+      vim.o.lines = 40
+      local long = string.rep("x", 180)
+      write_file(tmp .. "/wide.txt", long .. "\n" .. long .. "\n")
+      git(tmp, { "add", "wide.txt" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "wide" })
+      write_file(tmp .. "/wide.txt", long .. "\ny" .. long .. "\n")
+      local many = {}
+      for i = 1, 100 do
+        many[i] = long .. i
+      end
+      write_file(tmp .. "/tall.txt", table.concat(many, "\n") .. "\n")
+
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      panel.show(tree, tree.root_path .. "/wide.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a or not vim.api.nvim_win_is_valid(tree._bsi_a) then
+          return false
+        end
+        local work = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 1, 2, false)[1]
+        return work == "y" .. long and tree._bsi_horizontal
+      end))
+      local work_pos = vim.api.nvim_win_get_position(tree._bsi_a)
+      local head_pos = vim.api.nvim_win_get_position(tree._bsi_b)
+      local tree_pos = vim.api.nvim_win_get_position(tree.winid)
+      assert.is_true(head_pos[1] > work_pos[1])
+      assert.is_true(work_pos[2] > tree_pos[2])
+      local beside = vim.o.columns - vim.api.nvim_win_get_width(tree.winid)
+      assert.is_true(vim.api.nvim_win_get_width(tree._bsi_a) > beside / 2)
+      assert.is_true(vim.api.nvim_win_get_width(tree._bsi_b) > beside / 2)
+      local before = vim.api.nvim_win_get_height(tree._bsi_a)
+      vim.api.nvim_set_current_win(tree._bsi_a)
+      vim.cmd("normal >")
+      assert.is_true(vim.api.nvim_win_get_height(tree._bsi_a) > before)
+
+      panel.show(tree, tree.root_path .. "/note.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a or not vim.api.nvim_win_is_valid(tree._bsi_a) then
+          return false
+        end
+        local line = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 0, 1, false)[1]
+        return line == "new" and not tree._bsi_horizontal
+      end))
+      work_pos = vim.api.nvim_win_get_position(tree._bsi_a)
+      head_pos = vim.api.nvim_win_get_position(tree._bsi_b)
+      assert.equals(work_pos[1], head_pos[1])
+      assert.is_true(head_pos[2] > work_pos[2])
+
+      panel.show(tree, tree.root_path .. "/tall.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a_buf or not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) then
+          return false
+        end
+        local line = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 7, 8, false)[1]
+        return line == long .. "8" and not tree._bsi_horizontal
+      end))
+      work_pos = vim.api.nvim_win_get_position(tree._bsi_a)
+      head_pos = vim.api.nvim_win_get_position(tree._bsi_b)
+      assert.equals(work_pos[1], head_pos[1])
+    end)
+
+    it("H stacks the panes and V returns them side by side", function()
+      vim.o.columns = 160
+      vim.o.lines = 40
+      local long = string.rep("x", 180)
+      write_file(tmp .. "/wide.txt", long .. "\n" .. long .. "\n")
+      git(tmp, { "add", "wide.txt" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "wide" })
+      write_file(tmp .. "/wide.txt", long .. "\ny" .. long .. "\n")
+      local many = {}
+      for i = 1, 100 do
+        many[i] = long .. i
+      end
+      write_file(tmp .. "/tall.txt", table.concat(many, "\n") .. "\n")
+
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      tree:_bind_git_keys()
+      panel.show(tree, tree.root_path .. "/note.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a_buf or not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) then
+          return false
+        end
+        local line = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 0, 1, false)[1]
+        return line == "new" and not tree._bsi_horizontal
+      end))
+      vim.api.nvim_set_current_win(tree.winid)
+      vim.cmd("normal H")
+      local work_pos = vim.api.nvim_win_get_position(tree._bsi_a)
+      local head_pos = vim.api.nvim_win_get_position(tree._bsi_b)
+      assert.is_true(head_pos[1] > work_pos[1])
+      assert.equals("h", tree._bsi_layout)
+
+      panel.show(tree, tree.root_path .. "/tall.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a_buf or not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) then
+          return false
+        end
+        local line = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 7, 8, false)[1]
+        return line == long .. "8" and tree._bsi_horizontal
+      end))
+      work_pos = vim.api.nvim_win_get_position(tree._bsi_a)
+      head_pos = vim.api.nvim_win_get_position(tree._bsi_b)
+      assert.is_true(head_pos[1] > work_pos[1])
+
+      vim.api.nvim_set_current_win(tree._bsi_a)
+      vim.cmd("normal V")
+      work_pos = vim.api.nvim_win_get_position(tree._bsi_a)
+      head_pos = vim.api.nvim_win_get_position(tree._bsi_b)
+      assert.equals(work_pos[1], head_pos[1])
+      assert.is_true(head_pos[2] > work_pos[2])
+      assert.equals("v", tree._bsi_layout)
+
+      panel.show(tree, tree.root_path .. "/wide.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a_buf or not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) then
+          return false
+        end
+        local line = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 1, 2, false)[1]
+        return line == "y" .. long and not tree._bsi_horizontal
+      end))
+      work_pos = vim.api.nvim_win_get_position(tree._bsi_a)
+      head_pos = vim.api.nvim_win_get_position(tree._bsi_b)
+      assert.equals(work_pos[1], head_pos[1])
+
+      panel.close(tree)
+      panel.show(tree, tree.root_path .. "/wide.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a_buf or not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) then
+          return false
+        end
+        local line = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 1, 2, false)[1]
+        return line == "y" .. long and tree._bsi_horizontal and tree._bsi_layout == nil
+      end))
+    end)
+
+    it("keeps a stacked tree at most 120 columns wide", function()
+      vim.o.columns = 320
+      vim.o.lines = 40
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      tree:_bind_git_keys()
+      panel.show(tree, tree.root_path .. "/note.txt")
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a_buf or not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) then
+          return false
+        end
+        local line = vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 0, 1, false)[1]
+        return line == "new" and not tree._bsi_horizontal
+      end))
+      vim.api.nvim_set_current_win(tree.winid)
+      vim.cmd("normal H")
+      assert.equals(30, vim.api.nvim_win_get_width(tree.winid))
+
+      local long_name = string.rep("n", 150) .. ".txt"
+      write_file(tmp .. "/" .. long_name, "x\n")
+      tree:refresh()
+      assert.is_true(vim.wait(4000, function()
+        local saw = false
+        for _, line in ipairs(tree._last_lines or {}) do
+          if line:find(long_name, 1, true) then
+            saw = true
+            break
+          end
+        end
+        return saw and tree._bsi_horizontal and vim.api.nvim_win_get_width(tree.winid) == 30
+      end))
+      assert.is_true(30 < math.floor(vim.o.columns / 2))
     end)
 
     it("leader ee closes the diff and returns the previous buffer", function()
@@ -706,6 +894,69 @@ describe("bsi.ui.bsi_diff_view_panel", function()
       assert.equals("DiffAdd", hl(tree._bsi_b, 1))
       assert.equals("DiffAdd", hl(tree._bsi_b, 2))
       assert.equals("", hl(tree._bsi_b, 3))
+    end)
+
+    it("lists a new directory of added files and paints each line as an addition", function()
+      vim.fn.mkdir(tmp .. "/fresh/nested", "p")
+      write_file(tmp .. "/fresh/a.lua", "one\ntwo\nthree\n")
+      write_file(tmp .. "/fresh/nested/b.lua", "beta\n")
+      write_file(tmp .. "/.gitignore", "skip/\n")
+      git(tmp, { "add", ".gitignore" })
+      git(tmp, { "-c", "commit.gpgsign=false", "commit", "-m", "gi" })
+      vim.fn.mkdir(tmp .. "/skip", "p")
+      write_file(tmp .. "/skip/nope.lua", "nope\n")
+      vim.fn.mkdir(tmp .. "/inner", "p")
+      git(tmp .. "/inner", { "init" })
+      write_file(tmp .. "/inner/z.txt", "z\n")
+
+      tree = tree_mod.new({ git_view = true, root = tmp })
+      tree:open()
+      tree:_load_git_view()
+      assert.is_true(vim.wait(4000, function()
+        return not tree._refreshing and tree.state and tree.state.root
+      end))
+
+      local files = {}
+      local function walk(node)
+        if node.type == "file" then
+          files[node.name] = node
+        end
+        for _, child in ipairs(node.children or {}) do
+          walk(child)
+        end
+      end
+      walk(tree.state.root)
+      assert.equals("file", files["a.lua"] and files["a.lua"].type)
+      assert.equals("A", files["a.lua"].git_letter)
+      assert.equals("file", files["b.lua"] and files["b.lua"].type)
+      assert.equals("A", files["b.lua"].git_letter)
+      assert.is_nil(files["nope.lua"])
+      assert.is_nil(files["z.txt"])
+
+      panel.show(tree, files["a.lua"].path)
+      assert.is_true(vim.wait(4000, function()
+        if not tree._bsi_a_buf or not vim.api.nvim_buf_is_valid(tree._bsi_a_buf) then
+          return false
+        end
+        local work = table.concat(vim.api.nvim_buf_get_lines(tree._bsi_a_buf, 0, -1, false), "\n")
+        return work:find("one", 1, true) and work:find("three", 1, true)
+      end))
+
+      local function hl(win, line)
+        return vim.api.nvim_win_call(win, function()
+          local id = vim.fn.diff_hlID(line, 1)
+          if id == 0 then
+            return ""
+          end
+          return vim.fn.synIDattr(id, "name")
+        end)
+      end
+
+      assert.equals("DiffAdd", hl(tree._bsi_a, 1))
+      assert.equals("DiffAdd", hl(tree._bsi_a, 2))
+      assert.equals("DiffAdd", hl(tree._bsi_a, 3))
+      assert.equals("", hl(tree._bsi_a, 4))
+      assert.equals("", hl(tree._bsi_b, 1))
     end)
 
     local function read_all(path)

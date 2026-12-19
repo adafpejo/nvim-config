@@ -69,6 +69,38 @@ function M.user_path()
   return "/user"
 end
 
+function M.issues_path(project)
+  return "/projects/" .. M.project_id(project) .. "/issues?state=opened&per_page=50"
+end
+
+function M.issue_path(project, iid)
+  return "/projects/" .. M.project_id(project) .. "/issues/" .. tostring(iid)
+end
+
+function M.labels_path(project)
+  return "/projects/" .. M.project_id(project) .. "/labels?per_page=100"
+end
+
+function M.members_path(project)
+  return "/projects/" .. M.project_id(project) .. "/members/all?per_page=100"
+end
+
+function M.milestones_path(project)
+  return "/projects/" .. M.project_id(project) .. "/milestones?state=active&per_page=100"
+end
+
+function M.branches_path(project)
+  return "/projects/" .. M.project_id(project) .. "/repository/branches?per_page=100"
+end
+
+function M.project_pipelines_path(project)
+  return "/projects/" .. M.project_id(project) .. "/pipelines?per_page=20"
+end
+
+function M.discussion_path(project, iid)
+  return M.mr_path(project, iid) .. "/discussions"
+end
+
 function M.token_from_env()
   local token = os.getenv("GITLAB_API_TOKEN")
     or os.getenv("GITLAB_TOKEN")
@@ -205,6 +237,42 @@ local function text_field(value)
   return value
 end
 
+local function person_ids(list)
+  local ids = {}
+  if type(list) ~= "table" then
+    return ids
+  end
+  for _, person in ipairs(list) do
+    local id = type(person) == "table" and tonumber(person.id) or nil
+    if id then
+      ids[#ids + 1] = id
+    end
+  end
+  return ids
+end
+
+local function label_names(list)
+  local names = {}
+  if type(list) ~= "table" then
+    return names
+  end
+  for _, label in ipairs(list) do
+    local name = ""
+    if type(label) == "string" then
+      name = label
+    elseif type(label) == "table" then
+      name = text_field(label.name)
+      if name == "" then
+        name = text_field(label.title)
+      end
+    end
+    if name ~= "" then
+      names[#names + 1] = name
+    end
+  end
+  return names
+end
+
 local function people(list)
   local names = {}
   if type(list) ~= "table" then
@@ -225,6 +293,53 @@ local function people(list)
     end
   end
   return names
+end
+
+local function line_no(value)
+  local n = tonumber(value)
+  if n and n > 0 then
+    return n
+  end
+  return nil
+end
+
+local function diff_refs(refs)
+  if type(refs) ~= "table" then
+    return nil
+  end
+  local base = text_field(refs.base_sha)
+  local start_sha = text_field(refs.start_sha)
+  local head = text_field(refs.head_sha)
+  if base == "" or start_sha == "" or head == "" then
+    return nil
+  end
+  return {
+    base_sha = base,
+    start_sha = start_sha,
+    head_sha = head,
+  }
+end
+
+local function note_position(pos)
+  if type(pos) ~= "table" then
+    return nil
+  end
+  local old_path = text_field(pos.old_path)
+  local new_path = text_field(pos.new_path)
+  local old_line = line_no(pos.old_line)
+  local new_line = line_no(pos.new_line)
+  if old_path == "" and new_path == "" then
+    return nil
+  end
+  if not old_line and not new_line then
+    return nil
+  end
+  return {
+    old_path = old_path,
+    new_path = new_path,
+    old_line = old_line,
+    new_line = new_line,
+  }
 end
 
 local function one_mr(item)
@@ -260,6 +375,13 @@ local function one_mr(item)
     draft = item.draft == true or item.work_in_progress == true,
     web_url = text_field(item.web_url),
     pipeline = pipeline,
+    diff_refs = diff_refs(item.diff_refs),
+    labels = label_names(item.labels),
+    assignees = people(item.assignees),
+    assignee_ids = person_ids(item.assignees),
+    reviewer_ids = person_ids(item.reviewers),
+    milestone = type(item.milestone) == "table" and text_field(item.milestone.title) or "",
+    milestone_id = type(item.milestone) == "table" and tonumber(item.milestone.id) or nil,
   }
 end
 
@@ -412,6 +534,220 @@ function M.parse_mr(body)
     return nil, "Bad GitLab response"
   end
   return mr
+end
+
+function M.parse_issues(body)
+  local data, err = decode_json(body)
+  if not data then
+    return nil, err
+  end
+  local message = api_message(data)
+  if message then
+    return nil, message
+  end
+  if data.iid ~= nil and data[1] == nil then
+    return nil, "Bad GitLab response"
+  end
+  local issues = {}
+  for _, item in ipairs(data) do
+    if type(item) == "table" and item.iid ~= nil then
+      local author = ""
+      if type(item.author) == "table" then
+        author = text_field(item.author.username)
+        if author == "" then
+          author = text_field(item.author.name)
+        end
+      end
+      issues[#issues + 1] = {
+        iid = item.iid,
+        title = text_field(item.title),
+        author = author,
+        description = text_field(item.description),
+        web_url = text_field(item.web_url),
+        updated_at = text_field(item.updated_at),
+      }
+    end
+  end
+  return issues
+end
+
+function M.parse_issue(body)
+  local data, err = decode_json(body)
+  if not data then
+    return nil, err
+  end
+  local message = api_message(data)
+  if message then
+    return nil, message
+  end
+  if data.iid == nil then
+    return nil, "Bad GitLab response"
+  end
+  local author = ""
+  if type(data.author) == "table" then
+    author = text_field(data.author.username)
+    if author == "" then
+      author = text_field(data.author.name)
+    end
+  end
+  return {
+    iid = data.iid,
+    title = text_field(data.title),
+    author = author,
+    description = text_field(data.description),
+    web_url = text_field(data.web_url),
+    updated_at = text_field(data.updated_at),
+    labels = label_names(data.labels),
+    assignees = people(data.assignees),
+    assignee_ids = person_ids(data.assignees),
+    milestone = type(data.milestone) == "table" and text_field(data.milestone.title) or "",
+    milestone_id = type(data.milestone) == "table" and tonumber(data.milestone.id) or nil,
+  }
+end
+
+local function list_body(body)
+  local data, err = decode_json(body)
+  if not data then
+    return nil, err
+  end
+  local message = api_message(data)
+  if message then
+    return nil, message
+  end
+  if data[1] == nil and next(data) ~= nil and data.iid == nil and data.name == nil and data.username == nil then
+    return nil, "Bad GitLab response"
+  end
+  return data
+end
+
+function M.parse_labels(body)
+  local data, err = list_body(body)
+  if not data then
+    return nil, err
+  end
+  local labels = {}
+  for _, item in ipairs(data) do
+    local name = type(item) == "table" and text_field(item.name) or ""
+    if name ~= "" then
+      labels[#labels + 1] = { name = name }
+    end
+  end
+  return labels
+end
+
+function M.parse_members(body)
+  local data, err = list_body(body)
+  if not data then
+    return nil, err
+  end
+  local members = {}
+  for _, item in ipairs(data) do
+    local id = type(item) == "table" and tonumber(item.id) or nil
+    local username = type(item) == "table" and text_field(item.username) or ""
+    if id and username ~= "" then
+      members[#members + 1] = { id = id, username = username }
+    end
+  end
+  return members
+end
+
+function M.parse_milestones(body)
+  local data, err = list_body(body)
+  if not data then
+    return nil, err
+  end
+  local milestones = {}
+  for _, item in ipairs(data) do
+    local id = type(item) == "table" and tonumber(item.id) or nil
+    local title = type(item) == "table" and text_field(item.title) or ""
+    if id and title ~= "" then
+      milestones[#milestones + 1] = { id = id, title = title }
+    end
+  end
+  return milestones
+end
+
+function M.parse_branch_names(body)
+  local data, err = list_body(body)
+  if not data then
+    return nil, err
+  end
+  local names = {}
+  for _, item in ipairs(data) do
+    local name = type(item) == "table" and text_field(item.name) or ""
+    if name ~= "" then
+      names[#names + 1] = name
+    end
+  end
+  return names
+end
+
+function M.discussion_body(text, position)
+  if type(text) ~= "string" or text:gsub("%s", "") == "" then
+    return nil
+  end
+  if type(position) ~= "table" then
+    return nil
+  end
+  local base = text_field(position.base_sha)
+  local start_sha = text_field(position.start_sha)
+  local head = text_field(position.head_sha)
+  if base == "" or start_sha == "" or head == "" then
+    return nil
+  end
+  local old_path = text_field(position.old_path)
+  local new_path = text_field(position.new_path)
+  if old_path == "" then
+    old_path = new_path
+  end
+  if new_path == "" then
+    new_path = old_path
+  end
+  if old_path == "" then
+    return nil
+  end
+  local pos = {
+    position_type = "text",
+    base_sha = base,
+    start_sha = start_sha,
+    head_sha = head,
+    old_path = old_path,
+    new_path = new_path,
+  }
+  local old_line = line_no(position.old_line)
+  local new_line = line_no(position.new_line)
+  if old_line then
+    pos.old_line = old_line
+  end
+  if new_line then
+    pos.new_line = new_line
+  end
+  if not old_line and not new_line then
+    return nil
+  end
+  return vim.json.encode({
+    body = text,
+    position = pos,
+  })
+end
+
+function M.parse_discussion(body)
+  local data, err = decode_json(body)
+  if not data then
+    return nil, err
+  end
+  local message = api_message(data)
+  if message then
+    return nil, message
+  end
+  local note = data
+  if type(data.notes) == "table" then
+    note = data.notes[1]
+  end
+  if type(note) ~= "table" then
+    return nil, "Bad GitLab response"
+  end
+  return M.parse_note(vim.json.encode(note))
 end
 
 function M.job_trace_path(project, job_id)
@@ -927,7 +1263,7 @@ function M.summarize_discussions(body)
             }
           end
           if body ~= "" then
-            items[#items + 1] = {
+            local row = {
               id = note.id,
               author = author,
               text = body,
@@ -935,6 +1271,11 @@ function M.summarize_discussions(body)
               resolvable = note.resolvable == true,
               resolved = note.resolved == true,
             }
+            local pos = note_position(note.position)
+            if pos then
+              row.position = pos
+            end
+            items[#items + 1] = row
           end
         end
       end
