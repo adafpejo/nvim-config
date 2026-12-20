@@ -618,14 +618,22 @@ function Tree:get_visible_nodes()
     return self._visible_nodes
   end
   local nodes = {}
+  local review = self._review
+  local filtering = type(review) == "table" and review.hide and review.marks ~= nil
   local function keep(node)
+    if not filtering then
+      return true
+    end
     if node.type == "file" then
       return not self:_review_hidden(node)
     end
     if node.type ~= "directory" then
       return true
     end
-    for _, child in ipairs(node.children or {}) do
+    if node._unpopulated or not node.children or #node.children == 0 then
+      return true
+    end
+    for _, child in ipairs(node.children) do
       if keep(child) then
         return true
       end
