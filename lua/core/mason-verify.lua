@@ -29,8 +29,6 @@ function M.verify_tools()
         "astro-ls",
         "typescript-language-server", "phpactor", "zls",
 
-        "kotlin_language_server",
-
         -- Formatters (Mason-managed)
         "stylua", "prettier", "goimports", "black", "isort", "shfmt", "pint",
 
@@ -40,6 +38,7 @@ function M.verify_tools()
 
     if languages.java then
         table.insert(mason_tools, "jdtls")
+        table.insert(mason_tools, "kotlin-language-server")
         if languages.groovy then
             table.insert(mason_tools, "groovy-language-server")
         end

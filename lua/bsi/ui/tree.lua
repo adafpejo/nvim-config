@@ -1117,6 +1117,14 @@ function Tree:open()
   map("<2-LeftMouse>", function()
     self:toggle()
   end, "Open file / Toggle directory")
+  for _, lhs in ipairs({
+    "<ScrollWheelLeft>",
+    "<S-ScrollWheelLeft>",
+    "<ScrollWheelRight>",
+    "<S-ScrollWheelRight>",
+  }) do
+    vim.keymap.set({ "n", "x", "i" }, lhs, "<Nop>", { buffer = self.bufnr, silent = true })
+  end
 
   map("gg", function()
     if self.winid and vim.api.nvim_win_is_valid(self.winid) then

@@ -244,5 +244,85 @@ describe("lsp root", function()
             assert.is_nil(root)
             assert.is_true(activate)
         end)
+
+        local function named_buf(path)
+            local buf = vim.api.nvim_create_buf(false, true)
+            vim.api.nvim_buf_set_name(buf, path)
+            return buf
+        end
+
+        it("uses a bun lock above nested packages", function()
+            touch(tmp .. "/bun.lock")
+            touch(tmp .. "/packages/web/src/index.ts")
+            assert.equals(abs(tmp), lsp_root.bun_root(tmp .. "/packages/web/src/index.ts"))
+        end)
+
+        it("treats bunfig.toml as a bun project", function()
+            touch(tmp .. "/bunfig.toml")
+            touch(tmp .. "/src/index.ts")
+            assert.equals(abs(tmp), lsp_root.bun_root(tmp .. "/src/index.ts"))
+        end)
+
+        it("keeps a bun root when an npm lock sits beside the bun lock", function()
+            touch(tmp .. "/bun.lock")
+            touch(tmp .. "/package-lock.json")
+            touch(tmp .. "/src/index.ts")
+            assert.equals(abs(tmp), lsp_root.bun_root(tmp .. "/src/index.ts"))
+        end)
+
+        it("prefers a closer npm lock over a parent bun lock", function()
+            touch(tmp .. "/bun.lock")
+            touch(tmp .. "/apps/legacy/package-lock.json")
+            touch(tmp .. "/apps/legacy/src/index.ts")
+            assert.is_nil(lsp_root.bun_root(tmp .. "/apps/legacy/src/index.ts"))
+        end)
+
+        it("ignores a bunfig outside the git repo", function()
+            touch(tmp .. "/bunfig.toml")
+            mkdir(tmp .. "/repo/.git")
+            touch(tmp .. "/repo/src/index.ts")
+            assert.is_nil(lsp_root.bun_root(tmp .. "/repo/src/index.ts"))
+        end)
+
+        it("skips a deno package inside a bun workspace", function()
+            touch(tmp .. "/bun.lock")
+            touch(tmp .. "/packages/deno/deno.json")
+            touch(tmp .. "/packages/deno/main.ts")
+            assert.is_nil(lsp_root.bun_root(tmp .. "/packages/deno/main.ts"))
+        end)
+
+        it("leaves typescript-language-server off when the bun server is available", function()
+            touch(tmp .. "/bun.lock")
+            touch(tmp .. "/src/index.ts")
+            local saved = lsp_root.bun_tsc
+            lsp_root.bun_tsc = function()
+                return "/tmp/tsc"
+            end
+            local buf = named_buf(tmp .. "/src/index.ts")
+            local called = false
+            lsp_root.typescript_root_dir(buf, function()
+                called = true
+            end)
+            lsp_root.bun_tsc = saved
+            vim.api.nvim_buf_delete(buf, { force = true })
+            assert.is_false(called)
+        end)
+
+        it("keeps typescript-language-server when the bun server is missing", function()
+            touch(tmp .. "/bun.lock")
+            touch(tmp .. "/src/index.ts")
+            local saved = lsp_root.bun_tsc
+            lsp_root.bun_tsc = function()
+                return nil
+            end
+            local buf = named_buf(tmp .. "/src/index.ts")
+            local got
+            lsp_root.typescript_root_dir(buf, function(dir)
+                got = dir
+            end)
+            lsp_root.bun_tsc = saved
+            vim.api.nvim_buf_delete(buf, { force = true })
+            assert.equals(vim.uv.fs_realpath(tmp), vim.uv.fs_realpath(got))
+        end)
     end)
 end)

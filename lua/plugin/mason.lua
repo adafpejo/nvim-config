@@ -57,6 +57,7 @@ local opts = {
 
 if languages.java then
     table.insert(opts.ensure_installed, "jdtls")
+    table.insert(opts.ensure_installed, "kotlin-language-server")
 end
 require("mason").setup(opts)
 
@@ -109,6 +110,7 @@ local bins = {
 
 if languages.java then
     table.insert(bins, "jdtls")
+    table.insert(bins, "kotlin-language-server")
 end
 
 local missing_bin = false

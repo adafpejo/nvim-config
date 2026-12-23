@@ -1,4 +1,5 @@
 local handlers = require 'vim.lsp.handlers'
+local jdtls_kotlin = require 'core.jdtls_kotlin'
 
 local project_name = vim.fn.fnamemodify(vim.fn.getcwd(), ':p:h:t')
 
@@ -41,15 +42,31 @@ local function on_workspace_applyedit(err, workspace_edit, ctx)
     handlers[ctx.method](err, fix_zero_version(workspace_edit), ctx)
 end
 
-local function on_language_status(_, result)
+local function on_language_status(_, result, ctx)
     vim.api.nvim_command('echohl ModeMsg')
     vim.api.nvim_command(string.format('echo "%s"', result.message))
     vim.api.nvim_command('echohl None')
+    local client = vim.lsp.get_client_by_id(ctx.client_id)
+    if client and result.type == 'ServiceReady' then
+        jdtls_kotlin.ready[client.id] = true
+        jdtls_kotlin.sync(client)
+    end
 end
 
-local jdtls_path  = vim.fn.stdpath('data') .. '/mason/packages/jdtls'
-local eclipse_jar = jdtls_path .. '/plugins/org.eclipse.equinox.launcher_1.7.100.v20251111-0406.jar'
-local lombok_jar  = jdtls_path .. '/lombok.jar'
+local jdtls_path = vim.fn.stdpath('data') .. '/mason/packages/jdtls'
+local lombok_jar = jdtls_path .. '/lombok.jar'
+
+local function equinox_launcher()
+    local plugins = jdtls_path .. '/plugins/'
+    local plain = plugins .. 'org.eclipse.equinox.launcher.jar'
+    if vim.uv.fs_stat(plain) then
+        return plain
+    end
+    local found = vim.fn.glob(plugins .. 'org.eclipse.equinox.launcher_*.jar', true, true)
+    return found[1] or plain
+end
+
+local eclipse_jar = equinox_launcher()
 
 local mise_java   = vim.fn.expand('~/.local/share/mise/installs/java')
 
@@ -68,7 +85,7 @@ return {
         '-data', get_jdtls_workspace_dir(),
     },
 
-    filetypes = { 'java', 'kotlin' },
+    filetypes = { 'java' },
 
     root_markers = {
         '.git',
@@ -79,6 +96,10 @@ return {
         'settings.gradle',
         'settings.gradle.kts',
     },
+
+    on_init = function(client)
+        require('core.kotlin_source').attach(client)
+    end,
 
     init_options = {
         extendedClientCapabilities = require('jdtls.capabilities'),

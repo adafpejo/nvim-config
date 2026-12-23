@@ -14,6 +14,7 @@ local servers = {
 
     -- web
     "ts-ls",
+    "bun",
     "html-ls",
     "css-ls",
     -- go
@@ -26,8 +27,6 @@ local servers = {
     -- php
     "phpactor",  -- phpactor (preferred for PHP repos with composer.json)
 
-    -- "kotlin-language-server",
-
     "pyright",
     "xcrun",
 }
@@ -36,6 +35,7 @@ local servers = {
 -- groovyls is enabled from lua/plugin/mason.lua on the first Groovy buffer.
 if languages.java then
     table.insert(servers, "jdtls")
+    table.insert(servers, "kotlin-language-server")
 end
 
 vim.lsp.enable(servers)

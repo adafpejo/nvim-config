@@ -11,6 +11,14 @@ local ts_lockfiles = {
     "bun.lock",
 }
 
+local bun_markers = { "bun.lock", "bun.lockb", "bunfig.toml" }
+
+local node_lockfiles = {
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+}
+
 local function contains(root, path)
     if type(root) ~= "string" or root == "" or type(path) ~= "string" or path == "" then
         return false
@@ -302,6 +310,116 @@ function M.go_root_dir(client_name)
     end
 end
 
+local tsc_by_root = {}
+local fallback_state = nil
+
+local function tsc_major(bin)
+    if type(bin) ~= "string" or bin == "" or vim.fn.executable(bin) ~= 1 then
+        return nil
+    end
+    local out = vim.system({ bin, "--version" }, { text = true }):wait()
+    local version = vim.version.parse(out.stdout or "")
+    if out.code ~= 0 or version == nil then
+        return nil
+    end
+    return version.major
+end
+
+local function fallback_tsc()
+    if fallback_state ~= nil then
+        return fallback_state or nil
+    end
+    local dir = vim.fn.stdpath("data") .. "/bun-typescript"
+    local bin = dir .. "/node_modules/.bin/tsc"
+    local want = ""
+    if vim.fn.executable("bun") == 1 then
+        local out = vim.system({ "bun", "-p", "process.versions.typescript" }, { text = true }):wait()
+        if out.code == 0 then
+            want = vim.trim(out.stdout or "")
+        end
+    end
+    local have = ""
+    local stamp_path = dir .. "/.typescript-version"
+    local stamp = io.open(stamp_path, "r")
+    if stamp then
+        have = vim.trim(stamp:read("*a") or "")
+        stamp:close()
+    end
+    if want ~= "" and (have ~= want or vim.fn.executable(bin) ~= 1) then
+        vim.fn.mkdir(dir, "p")
+        vim.notify("Bun LSP: installing typescript@" .. want, vim.log.levels.INFO)
+        local install = vim.system({ "bun", "add", "typescript@" .. want }, { cwd = dir, text = true }):wait()
+        if install.code == 0 then
+            local written = io.open(stamp_path, "w")
+            if written then
+                written:write(want)
+                written:close()
+            end
+        else
+            vim.notify("Bun LSP: typescript install failed", vim.log.levels.WARN)
+        end
+    end
+    local major = tsc_major(bin)
+    if major ~= nil and major >= 7 then
+        fallback_state = bin
+    else
+        fallback_state = false
+    end
+    return fallback_state or nil
+end
+
+function M.bun_tsc(root)
+    local key = root or ""
+    if tsc_by_root[key] ~= nil then
+        return tsc_by_root[key] or nil
+    end
+    local chosen = nil
+    if root and root ~= "" then
+        local local_bin = root .. "/node_modules/.bin/tsc"
+        local major = tsc_major(local_bin)
+        if major ~= nil and major >= 7 then
+            chosen = local_bin
+        end
+    end
+    if not chosen then
+        chosen = fallback_tsc()
+    end
+    tsc_by_root[key] = chosen or false
+    return chosen
+end
+
+function M.bun_root(fname)
+    local bun = vim.fs.root(fname, { bun_markers })
+    if not bun then
+        return nil
+    end
+    local git = vim.fs.root(fname, ".git")
+    if git and bun ~= git and not contains(git, bun) then
+        return nil
+    end
+    local other = vim.fs.root(fname, { node_lockfiles })
+    if other and #other > #bun then
+        return nil
+    end
+    local deno_root = vim.fs.root(fname, { "deno.json", "deno.jsonc" })
+    local deno_lock_root = vim.fs.root(fname, { "deno.lock" })
+    if deno_lock_root and #deno_lock_root > #bun then
+        return nil
+    end
+    if deno_root and #deno_root >= #bun then
+        return nil
+    end
+    return bun
+end
+
+function M.bun_root_dir(bufnr, on_dir)
+    local root = M.bun_root(vim.api.nvim_buf_get_name(bufnr))
+    if not root or not M.bun_tsc(root) then
+        return
+    end
+    on_dir(root)
+end
+
 function M.typescript_root(fname)
     local project_root = vim.fs.root(fname, { ts_lockfiles, { ".git" } })
     local deno_root = vim.fs.root(fname, { "deno.json", "deno.jsonc" })
@@ -316,7 +434,12 @@ function M.typescript_root(fname)
 end
 
 function M.typescript_root_dir(bufnr, on_dir)
-    local root, activate = M.typescript_root(vim.api.nvim_buf_get_name(bufnr))
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    local bun = M.bun_root(name)
+    if bun and M.bun_tsc(bun) then
+        return
+    end
+    local root, activate = M.typescript_root(name)
     if not activate then
         return
     end
